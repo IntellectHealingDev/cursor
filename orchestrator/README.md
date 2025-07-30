@@ -118,7 +118,17 @@ The system uses several MCP servers for enhanced capabilities:
 ```
 orchestrator/
 ├── src/               # Source code
+│   ├── agents/        # Agent implementations
+│   │   ├── base.py    # Base agent classes
+│   │   ├── test_quality_critic.py  # Test quality evaluation
+│   │   └── code_reviewer.py        # Code review system
+│   ├── workflows/     # Workflow implementations
+│   │   ├── qa_workflow.py          # QA automation
+│   │   └── verification_orchestrator.py  # Verification coordination
+│   ├── utils/         # Utility functions
+│   └── docker/        # Docker-related code
 ├── docs/             # Documentation
+│   └── phase_2.3_quality_assurance.md  # QA system documentation
 ├── mcp-servers/      # MCP server configurations
 │   ├── dockashell/   # DockaShell MCP server
 │   ├── github-mcp-server/  # GitHub MCP server
@@ -162,6 +172,49 @@ Three base images are provided for development:
 
 3. **Full-Stack** (`web-app-base-full-stack`)
    - Combines frontend and backend capabilities
+
+## Quality Assurance System
+
+The project includes a comprehensive QA system that ensures code quality through automated testing, code review, and verification processes.
+
+### Components
+
+1. **Test Quality Critic Agent**
+   - Evaluates test quality and coverage
+   - Analyzes test maintainability
+   - Ensures comprehensive testing
+
+2. **QA Workflow**
+   - Automates test execution
+   - Performs static analysis
+   - Validates code changes
+
+3. **Code Review System**
+   - Automated code reviews
+   - Security scanning
+   - Style checking
+   - GitHub PR integration
+
+4. **Verification Orchestrator**
+   - Coordinates QA processes
+   - Aggregates quality metrics
+   - Manages human review escalation
+
+### Usage
+
+To verify code changes:
+```python
+from orchestrator.src.workflows.verification_orchestrator import VerificationOrchestrator
+
+orchestrator = VerificationOrchestrator()
+result = await orchestrator.verify_changes(
+    code_changes={"src/feature.py": code},
+    test_changes={"tests/test_feature.py": tests},
+    context={"feature": "user_auth"}
+)
+```
+
+For detailed information about the QA system, see `docs/phase_2.3_quality_assurance.md`.
 
 ## Contributing
 
