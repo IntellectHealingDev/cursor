@@ -10,6 +10,10 @@ Orchestrator AI is built on several key components:
 - **Temporal**: Provides durable execution and workflow management
 - **Docker**: Manages isolated development environments
 - **MCP Servers**: Provides specialized tools and capabilities to agents
+- **Hierarchical Orchestration**: Multi-level task management with specialized sub-orchestrators
+- **Communication System**: Robust inter-agent communication and workflow orchestration
+- **Progress Tracking**: Comprehensive monitoring and alerting system
+- **Error Handling and Recovery**: Automated error analysis, circuit breakers, and recovery mechanisms
 
 ## Prerequisites
 
@@ -109,9 +113,6 @@ The system uses several MCP servers for enhanced capabilities:
      }
    }
    ```
-   - Provides access to package documentation across multiple languages
-   - Supports Go, Python, and NPM package documentation
-   - Features fuzzy search and semantic matching
 
 ## Project Structure
 
@@ -119,20 +120,13 @@ The system uses several MCP servers for enhanced capabilities:
 orchestrator/
 ├── src/               # Source code
 │   ├── agents/        # Agent implementations
-│   │   ├── base.py    # Base agent classes
-│   │   ├── test_quality_critic.py  # Test quality evaluation
-│   │   └── code_reviewer.py        # Code review system
 │   ├── workflows/     # Workflow implementations
-│   │   ├── qa_workflow.py          # QA automation
-│   │   └── verification_orchestrator.py  # Verification coordination
 │   ├── utils/         # Utility functions
 │   └── docker/        # Docker-related code
 ├── docs/             # Documentation
-│   └── phase_2.3_quality_assurance.md  # QA system documentation
+├── tests/            # Test suites
+├── examples/         # Example applications
 ├── mcp-servers/      # MCP server configurations
-│   ├── dockashell/   # DockaShell MCP server
-│   ├── github-mcp-server/  # GitHub MCP server
-│   └── mcp-package-docs/   # Package docs server
 ├── mcp-agent/        # MCP agent implementation
 ├── venv/             # Python virtual environment
 ├── temporal.db       # Temporal development database
@@ -140,7 +134,7 @@ orchestrator/
 └── env.example       # Example environment variables
 ```
 
-## Development
+## Quick Start
 
 ### Running the System
 
@@ -154,67 +148,39 @@ orchestrator/
    source venv/bin/activate
    ```
 
-3. Start the application (TODO: Add specific command)
+3. Run demos:
+   ```bash
+   python examples/phase_3_1_demo.py
+   python examples/phase_3_2_demo.py
+   ```
 
-### Docker Images
+4. Run tests:
+   ```bash
+   pytest tests/ -v
+   ```
 
-Three base images are provided for development:
+### Basic Usage
 
-1. **Frontend** (`web-app-base-frontend`)
-   - Node.js 20
-   - React, TypeScript
-   - Testing utilities
-
-2. **Backend** (`web-app-base-backend`)
-   - Python 3.11
-   - FastAPI, SQLAlchemy
-   - PostgreSQL client
-
-3. **Full-Stack** (`web-app-base-full-stack`)
-   - Combines frontend and backend capabilities
-
-## Quality Assurance System
-
-The project includes a comprehensive QA system that ensures code quality through automated testing, code review, and verification processes.
-
-### Components
-
-1. **Test Quality Critic Agent**
-   - Evaluates test quality and coverage
-   - Analyzes test maintainability
-   - Ensures comprehensive testing
-
-2. **QA Workflow**
-   - Automates test execution
-   - Performs static analysis
-   - Validates code changes
-
-3. **Code Review System**
-   - Automated code reviews
-   - Security scanning
-   - Style checking
-   - GitHub PR integration
-
-4. **Verification Orchestrator**
-   - Coordinates QA processes
-   - Aggregates quality metrics
-   - Manages human review escalation
-
-### Usage
-
-To verify code changes:
 ```python
-from orchestrator.src.workflows.verification_orchestrator import VerificationOrchestrator
+from orchestrator.src.agents.hierarchical_orchestrator import HierarchicalOrchestrator
 
-orchestrator = VerificationOrchestrator()
-result = await orchestrator.verify_changes(
-    code_changes={"src/feature.py": code},
-    test_changes={"tests/test_feature.py": tests},
-    context={"feature": "user_auth"}
+# Initialize orchestrator
+orchestrator = HierarchicalOrchestrator()
+project_state = await orchestrator.initialize_project(
+    requirements="Build a simple todo app",
+    project_id="todo_app"
 )
 ```
 
-For detailed information about the QA system, see `docs/phase_2.3_quality_assurance.md`.
+## Documentation
+
+For detailed information about system components, see the `docs/` directory:
+
+- **Quality Assurance System**: `docs/phase_2.3_quality_assurance.md`
+- **Hierarchical Management**: `docs/phase_3.1_hierarchical_management.md`
+- **Communication System**: `docs/phase_3.2_communication_system.md`
+- **Error Handling**: `docs/phase_3.3_error_handling_and_recovery.md`
+- **Development Plan**: `docs/DEV_PLANS.md`
 
 ## Contributing
 

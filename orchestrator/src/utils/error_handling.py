@@ -110,3 +110,70 @@ def should_retry(error: Error) -> bool:
         
     # For other errors, retry only if severity is not critical
     return error.severity != ErrorSeverity.CRITICAL
+
+def get_retry_delay(error: Error, attempt: int) -> float:
+    """Calculate retry delay with exponential backoff and jitter"""
+    base_delay = 1.0  # Base delay in seconds
+    
+    # Exponential backoff: 2^attempt
+    exponential_delay = base_delay * (2 ** attempt)
+    
+    # Add jitter (±25% random variation)
+    import random
+    jitter = exponential_delay * 0.25 * random.uniform(-1, 1)
+    
+    # Cap maximum delay at 60 seconds
+    max_delay = 60.0
+    delay = min(exponential_delay + jitter, max_delay)
+    
+    return max(delay, 0.1)  # Minimum 0.1 seconds
+
+def is_transient_error(error: Error) -> bool:
+    """Determine if an error is transient and likely to resolve itself"""
+    transient_codes = [
+        ErrorCode.API_ERROR,
+        ErrorCode.TIMEOUT_ERROR,
+        ErrorCode.RESOURCE_ERROR
+    ]
+    
+    transient_messages = [
+        "timeout",
+        "connection",
+        "network",
+        "temporary",
+        "rate limit",
+        "quota exceeded",
+        "service unavailable"
+    ]
+    
+    # Check error code
+    if error.error_code in transient_codes:
+        return True
+    
+    # Check error message for transient indicators
+    error_message = error.message.lower()
+    return any(indicator in error_message for indicator in transient_messages)
+
+def should_escalate_to_human(error: Error, attempt_count: int = 0) -> bool:
+    """Determine if an error should be escalated to human intervention"""
+    # Always escalate critical errors
+    if error.severity == ErrorSeverity.CRITICAL:
+        return True
+    
+    # Escalate security errors
+    if error.error_code == ErrorCode.SECURITY_ERROR:
+        return True
+    
+    # Escalate after too many attempts
+    if attempt_count >= 5:
+        return True
+    
+    # Escalate high severity errors after multiple attempts
+    if error.severity == ErrorSeverity.HIGH and attempt_count >= 3:
+        return True
+    
+    # Escalate non-transient errors after a few attempts
+    if not is_transient_error(error) and attempt_count >= 2:
+        return True
+    
+    return False

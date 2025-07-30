@@ -1,0 +1,532 @@
+"""
+Automated Recovery Workflow implementation.
+
+This workflow implements circuit breakers, stalemate detection, and automated
+recovery mechanisms for the Orchestrator AI system.
+"""
+
+from typing import Dict, List, Optional, Any, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import Enum
+import asyncio
+from loguru import logger
+
+from mcp_agent.workflows.orchestrator.orchestrator import Orchestrator
+from mcp_agent.workflows.llm.augmented_llm_anthropic import AnthropicAugmentedLLM
+from ..agents.error_analysis import ErrorAnalysisAgent
+from ..utils.error_handling import Error, ErrorSeverity, ErrorCode, error_handler
+
+class CircuitState(str, Enum):
+    """Circuit breaker states"""
+    CLOSED = "closed"  # Normal operation
+    OPEN = "open"      # Circuit is open, requests are blocked
+    HALF_OPEN = "half_open"  # Testing if service is recovered
+
+@dataclass
+class CircuitBreakerConfig:
+    """Configuration for a circuit breaker"""
+    failure_threshold: int = 5
+    recovery_timeout: int = 60  # seconds
+    expected_exception: type = Exception
+    name: str = "default"
+
+@dataclass
+class StalemateConfig:
+    """Configuration for stalemate detection"""
+    max_retries: int = 3
+    max_duration: int = 300  # seconds
+    max_cost: float = 100.0  # LLM token cost
+    detection_interval: int = 30  # seconds
+
+@dataclass
+class RecoveryAction:
+    """A recovery action to be executed"""
+    name: str
+    description: str
+    action: Callable
+    priority: int = 1
+    timeout: int = 30
+    retry_count: int = 0
+    max_retries: int = 3
+
+@dataclass
+class RecoveryResult:
+    """Result of a recovery action"""
+    success: bool
+    action_name: str
+    error_message: Optional[str] = None
+    recovery_time: float = 0.0
+    cost: float = 0.0
+
+class CircuitBreaker:
+    """Circuit breaker implementation for fault tolerance"""
+    
+    def __init__(self, config: CircuitBreakerConfig):
+        self.config = config
+        self.state = CircuitState.CLOSED
+        self.failure_count = 0
+        self.last_failure_time = None
+        self._lock = asyncio.Lock()
+    
+    async def call(self, func: Callable, *args, **kwargs) -> Any:
+        """Execute a function with circuit breaker protection"""
+        async with self._lock:
+            if self.state == CircuitState.OPEN:
+                if self._should_attempt_reset():
+                    self.state = CircuitState.HALF_OPEN
+                    logger.info(f"Circuit {self.config.name} transitioning to HALF_OPEN")
+                else:
+                    raise Exception(f"Circuit {self.config.name} is OPEN")
+            
+            try:
+                result = await func(*args, **kwargs)
+                self._on_success()
+                return result
+            except Exception as e:
+                self._on_failure(e)
+                raise
+    
+    def _on_success(self):
+        """Handle successful execution"""
+        self.failure_count = 0
+        if self.state == CircuitState.HALF_OPEN:
+            self.state = CircuitState.CLOSED
+            logger.info(f"Circuit {self.config.name} reset to CLOSED")
+    
+    def _on_failure(self, exception: Exception):
+        """Handle failed execution"""
+        self.failure_count += 1
+        self.last_failure_time = datetime.utcnow()
+        
+        if self.failure_count >= self.config.failure_threshold:
+            self.state = CircuitState.OPEN
+            logger.warning(f"Circuit {self.config.name} opened after {self.failure_count} failures")
+    
+    def _should_attempt_reset(self) -> bool:
+        """Check if enough time has passed to attempt reset"""
+        if not self.last_failure_time:
+            return True
+        
+        time_since_failure = datetime.utcnow() - self.last_failure_time
+        return time_since_failure.total_seconds() >= self.config.recovery_timeout
+
+class RecoveryWorkflow(Orchestrator):
+    """
+    Automated Recovery Workflow that manages circuit breakers, stalemate detection,
+    and recovery mechanisms.
+    """
+    
+    def __init__(self):
+        super().__init__(
+            name="recovery_workflow",
+            instruction="""You are a Recovery Workflow responsible for managing system resilience.
+            Your role is to:
+            
+            1. Monitor system health and detect failures
+            2. Implement circuit breakers to prevent cascading failures
+            3. Detect stalemate conditions and break infinite loops
+            4. Execute automated recovery actions
+            5. Escalate to human intervention when needed
+            
+            Always prioritize system stability and prevent resource exhaustion.""",
+            server_names=["zen", "dockashell", "github"],
+            llm_factory=AnthropicAugmentedLLM
+        )
+        
+        self.error_analysis_agent = ErrorAnalysisAgent()
+        self.circuit_breakers: Dict[str, CircuitBreaker] = {}
+        self.stalemate_config = StalemateConfig()
+        self.recovery_actions: List[RecoveryAction] = []
+        self.task_metrics: Dict[str, Dict[str, Any]] = {}
+        self._monitoring_task: Optional[asyncio.Task] = None
+        
+        # Initialize default circuit breakers
+        self._initialize_default_circuit_breakers()
+        self._initialize_recovery_actions()
+    
+    def _initialize_default_circuit_breakers(self):
+        """Initialize default circuit breakers for common failure points"""
+        default_configs = [
+            CircuitBreakerConfig(
+                name="llm_api",
+                failure_threshold=3,
+                recovery_timeout=120,
+                expected_exception=Exception
+            ),
+            CircuitBreakerConfig(
+                name="dockashell",
+                failure_threshold=5,
+                recovery_timeout=60,
+                expected_exception=Exception
+            ),
+            CircuitBreakerConfig(
+                name="github_api",
+                failure_threshold=3,
+                recovery_timeout=180,
+                expected_exception=Exception
+            ),
+            CircuitBreakerConfig(
+                name="zen_tools",
+                failure_threshold=2,
+                recovery_timeout=90,
+                expected_exception=Exception
+            )
+        ]
+        
+        for config in default_configs:
+            self.circuit_breakers[config.name] = CircuitBreaker(config)
+    
+    def _initialize_recovery_actions(self):
+        """Initialize default recovery actions"""
+        self.recovery_actions = [
+            RecoveryAction(
+                name="restart_container",
+                description="Restart a Docker container",
+                action=self._restart_container,
+                priority=1,
+                timeout=60
+            ),
+            RecoveryAction(
+                name="cleanup_resources",
+                description="Clean up system resources",
+                action=self._cleanup_resources,
+                priority=2,
+                timeout=30
+            ),
+            RecoveryAction(
+                name="reset_circuit_breaker",
+                description="Reset a circuit breaker",
+                action=self._reset_circuit_breaker,
+                priority=3,
+                timeout=10
+            ),
+            RecoveryAction(
+                name="scale_resources",
+                description="Scale system resources",
+                action=self._scale_resources,
+                priority=4,
+                timeout=120
+            )
+        ]
+    
+    async def start_monitoring(self):
+        """Start the recovery monitoring system"""
+        if self._monitoring_task and not self._monitoring_task.done():
+            logger.warning("Recovery monitoring already running")
+            return
+        
+        self._monitoring_task = asyncio.create_task(self._monitor_system())
+        logger.info("Recovery monitoring started")
+    
+    async def stop_monitoring(self):
+        """Stop the recovery monitoring system"""
+        if self._monitoring_task:
+            self._monitoring_task.cancel()
+            try:
+                await self._monitoring_task
+            except asyncio.CancelledError:
+                pass
+            logger.info("Recovery monitoring stopped")
+    
+    async def _monitor_system(self):
+        """Main monitoring loop"""
+        while True:
+            try:
+                # Check for stalemate conditions
+                await self._check_stalemates()
+                
+                # Check circuit breaker health
+                await self._check_circuit_breakers()
+                
+                # Execute recovery actions if needed
+                await self._execute_recovery_actions()
+                
+                # Update metrics
+                await self._update_metrics()
+                
+            except Exception as e:
+                logger.exception("Error in recovery monitoring")
+            
+            await asyncio.sleep(self.stalemate_config.detection_interval)
+    
+    async def _check_stalemates(self):
+        """Check for stalemate conditions in running tasks"""
+        current_time = datetime.utcnow()
+        
+        for task_id, metrics in self.task_metrics.items():
+            # Check duration stalemate
+            if metrics.get("start_time"):
+                duration = (current_time - metrics["start_time"]).total_seconds()
+                if duration > self.stalemate_config.max_duration:
+                    await self._handle_stalemate(task_id, "duration", duration)
+            
+            # Check retry stalemate
+            retry_count = metrics.get("retry_count", 0)
+            if retry_count > self.stalemate_config.max_retries:
+                await self._handle_stalemate(task_id, "retries", retry_count)
+            
+            # Check cost stalemate
+            cost = metrics.get("total_cost", 0.0)
+            if cost > self.stalemate_config.max_cost:
+                await self._handle_stalemate(task_id, "cost", cost)
+    
+    async def _handle_stalemate(self, task_id: str, stalemate_type: str, value: Any):
+        """Handle a detected stalemate condition"""
+        logger.warning(f"Stalemate detected for task {task_id}: {stalemate_type} = {value}")
+        
+        # Create recovery action
+        recovery_action = RecoveryAction(
+            name=f"break_stalemate_{stalemate_type}",
+            description=f"Break stalemate caused by {stalemate_type}",
+            action=self._break_stalemate,
+            priority=1,
+            timeout=60
+        )
+        
+        # Execute recovery
+        result = await self._execute_recovery_action(recovery_action, task_id=task_id, stalemate_type=stalemate_type)
+        
+        if not result.success:
+            # Escalate to human intervention
+            await self._escalate_to_human(task_id, stalemate_type, value, result.error_message)
+    
+    async def _break_stalemate(self, task_id: str, stalemate_type: str) -> bool:
+        """Break a stalemate condition"""
+        logger.info(f"Attempting to break stalemate for task {task_id}")
+        
+        try:
+            if stalemate_type == "duration":
+                # Cancel long-running task
+                return await self._cancel_task(task_id)
+            elif stalemate_type == "retries":
+                # Reset retry count and try different approach
+                return await self._reset_task_retries(task_id)
+            elif stalemate_type == "cost":
+                # Switch to cheaper model or approach
+                return await self._switch_to_cheaper_approach(task_id)
+            else:
+                logger.warning(f"Unknown stalemate type: {stalemate_type}")
+                return False
+        except Exception as e:
+            logger.exception(f"Error breaking stalemate for task {task_id}")
+            return False
+    
+    async def _cancel_task(self, task_id: str) -> bool:
+        """Cancel a long-running task"""
+        # TODO: Implement task cancellation logic
+        logger.info(f"Would cancel task: {task_id}")
+        return True
+    
+    async def _reset_task_retries(self, task_id: str) -> bool:
+        """Reset retry count for a task"""
+        if task_id in self.task_metrics:
+            self.task_metrics[task_id]["retry_count"] = 0
+            logger.info(f"Reset retry count for task: {task_id}")
+        return True
+    
+    async def _switch_to_cheaper_approach(self, task_id: str) -> bool:
+        """Switch to a cheaper approach for a task"""
+        # TODO: Implement cost optimization logic
+        logger.info(f"Would switch to cheaper approach for task: {task_id}")
+        return True
+    
+    async def _check_circuit_breakers(self):
+        """Check the health of all circuit breakers"""
+        for name, circuit in self.circuit_breakers.items():
+            if circuit.state == CircuitState.OPEN:
+                logger.warning(f"Circuit breaker {name} is OPEN")
+                
+                # Try to reset if enough time has passed
+                if circuit._should_attempt_reset():
+                    circuit.state = CircuitState.HALF_OPEN
+                    logger.info(f"Circuit breaker {name} reset to HALF_OPEN")
+    
+    async def _execute_recovery_actions(self):
+        """Execute pending recovery actions"""
+        # Sort actions by priority
+        sorted_actions = sorted(self.recovery_actions, key=lambda a: a.priority)
+        
+        for action in sorted_actions:
+            if action.retry_count < action.max_retries:
+                try:
+                    result = await self._execute_recovery_action(action)
+                    if result.success:
+                        logger.info(f"Recovery action {action.name} succeeded")
+                        break
+                    else:
+                        action.retry_count += 1
+                        logger.warning(f"Recovery action {action.name} failed: {result.error_message}")
+                except Exception as e:
+                    action.retry_count += 1
+                    logger.exception(f"Error executing recovery action {action.name}")
+    
+    async def _execute_recovery_action(self, action: RecoveryAction, **kwargs) -> RecoveryResult:
+        """Execute a single recovery action"""
+        start_time = datetime.utcnow()
+        
+        try:
+            # Execute the action with timeout
+            result = await asyncio.wait_for(
+                action.action(**kwargs),
+                timeout=action.timeout
+            )
+            
+            recovery_time = (datetime.utcnow() - start_time).total_seconds()
+            
+            return RecoveryResult(
+                success=bool(result),
+                action_name=action.name,
+                recovery_time=recovery_time
+            )
+            
+        except asyncio.TimeoutError:
+            return RecoveryResult(
+                success=False,
+                action_name=action.name,
+                error_message="Action timed out",
+                recovery_time=action.timeout
+            )
+        except Exception as e:
+            recovery_time = (datetime.utcnow() - start_time).total_seconds()
+            return RecoveryResult(
+                success=False,
+                action_name=action.name,
+                error_message=str(e),
+                recovery_time=recovery_time
+            )
+    
+    async def _restart_container(self, container_id: str = None) -> bool:
+        """Restart a Docker container"""
+        try:
+            if container_id:
+                command = f"docker restart {container_id}"
+            else:
+                command = "docker restart $(docker ps -q)"
+            
+            result = await self.run_tool(
+                "dockashell",
+                "execute_command",
+                {"command": command}
+            )
+            
+            return result.get("success", False)
+        except Exception as e:
+            logger.exception("Error restarting container")
+            return False
+    
+    async def _cleanup_resources(self) -> bool:
+        """Clean up system resources"""
+        try:
+            commands = [
+                "docker system prune -f",
+                "docker volume prune -f",
+                "docker network prune -f"
+            ]
+            
+            for command in commands:
+                result = await self.run_tool(
+                    "dockashell",
+                    "execute_command",
+                    {"command": command}
+                )
+                if not result.get("success", False):
+                    return False
+            
+            return True
+        except Exception as e:
+            logger.exception("Error cleaning up resources")
+            return False
+    
+    async def _reset_circuit_breaker(self, circuit_name: str) -> bool:
+        """Reset a circuit breaker"""
+        if circuit_name in self.circuit_breakers:
+            circuit = self.circuit_breakers[circuit_name]
+            circuit.state = CircuitState.CLOSED
+            circuit.failure_count = 0
+            circuit.last_failure_time = None
+            logger.info(f"Reset circuit breaker: {circuit_name}")
+            return True
+        return False
+    
+    async def _scale_resources(self) -> bool:
+        """Scale system resources"""
+        # TODO: Implement resource scaling logic
+        logger.info("Would scale system resources")
+        return True
+    
+    async def _escalate_to_human(self, task_id: str, stalemate_type: str, value: Any, error_message: str):
+        """Escalate a stalemate to human intervention"""
+        escalation_message = f"""
+        HUMAN INTERVENTION REQUIRED
+        
+        Task ID: {task_id}
+        Stalemate Type: {stalemate_type}
+        Value: {value}
+        Error: {error_message}
+        
+        The system has detected a stalemate condition that requires human intervention.
+        Please review the task and take appropriate action.
+        """
+        
+        logger.critical(escalation_message)
+        
+        # TODO: Integrate with HITL system
+        # TODO: Send notification to human operator
+    
+    async def _update_metrics(self):
+        """Update system metrics"""
+        # Update error analysis metrics
+        error_summary = self.error_analysis_agent.get_error_summary()
+        
+        # Update circuit breaker metrics
+        circuit_metrics = {}
+        for name, circuit in self.circuit_breakers.items():
+            circuit_metrics[name] = {
+                "state": circuit.state.value,
+                "failure_count": circuit.failure_count,
+                "last_failure": circuit.last_failure_time.isoformat() if circuit.last_failure_time else None
+            }
+        
+        # Log metrics
+        logger.debug(f"System metrics - Errors: {error_summary}, Circuits: {circuit_metrics}")
+    
+    def get_circuit_breaker(self, name: str) -> Optional[CircuitBreaker]:
+        """Get a circuit breaker by name"""
+        return self.circuit_breakers.get(name)
+    
+    def add_circuit_breaker(self, config: CircuitBreakerConfig):
+        """Add a new circuit breaker"""
+        self.circuit_breakers[config.name] = CircuitBreaker(config)
+        logger.info(f"Added circuit breaker: {config.name}")
+    
+    def add_recovery_action(self, action: RecoveryAction):
+        """Add a new recovery action"""
+        self.recovery_actions.append(action)
+        logger.info(f"Added recovery action: {action.name}")
+    
+    def update_task_metrics(self, task_id: str, metrics: Dict[str, Any]):
+        """Update metrics for a specific task"""
+        if task_id not in self.task_metrics:
+            self.task_metrics[task_id] = {
+                "start_time": datetime.utcnow(),
+                "retry_count": 0,
+                "total_cost": 0.0
+            }
+        
+        self.task_metrics[task_id].update(metrics)
+    
+    def get_system_health(self) -> Dict[str, Any]:
+        """Get overall system health status"""
+        return {
+            "circuit_breakers": {
+                name: {
+                    "state": circuit.state.value,
+                    "failure_count": circuit.failure_count
+                }
+                for name, circuit in self.circuit_breakers.items()
+            },
+            "active_tasks": len(self.task_metrics),
+            "error_summary": self.error_analysis_agent.get_error_summary(),
+            "recovery_actions": len(self.recovery_actions)
+        } 
