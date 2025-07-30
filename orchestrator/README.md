@@ -18,6 +18,8 @@ Orchestrator AI is built on several key components:
 - **Template Engine**: Jinja2-based templating system for cost optimization and code pattern reuse
 - **Security System**: Comprehensive security validation, monitoring, and audit capabilities
 - **Observability Stack**: Complete monitoring system with Jaeger, Prometheus, and Grafana
+- **Human-in-the-Loop System**: Intelligent human oversight with load balancing, timeout handling, and escalation mechanisms
+- **Project Dashboard**: Comprehensive web-based monitoring interface with real-time metrics, intervention capabilities, and project oversight
 
 ## Prerequisites
 
@@ -140,6 +142,19 @@ The system uses several MCP servers for enhanced capabilities:
    }
    ```
 
+6. **Human-in-the-Loop MCP Server** (Configured)
+   ```json
+   {
+     "mcpServers": {
+       "hitl": {
+         "command": "python",
+         "args": ["-m", "src.tools.hitl_tools"],
+         "description": "Human-in-the-Loop MCP server for agent-human interaction"
+       }
+     }
+   }
+   ```
+
 ### Observability Stack
 
 The system includes a complete observability stack for monitoring and debugging:
@@ -195,6 +210,8 @@ orchestrator/
    python examples/phase_3_2_demo.py
    python examples/phase_5_2_observability_demo.py
    python examples/phase_5_3_monitoring_demo.py
+   python examples/phase_6_1_hitl_demo.py
+   python examples/phase_6_2_dashboard_demo.py
    ```
 
 4. Run tests:

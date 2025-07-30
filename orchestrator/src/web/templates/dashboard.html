@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OrchestratorAI Project Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        .status-healthy { color: #10B981; }
+        .status-warning { color: #F59E0B; }
+        .status-critical { color: #EF4444; }
+        .status-completed { color: #3B82F6; }
+        
+        .progress-bar {
+            background: linear-gradient(90deg, #3B82F6 0%, #10B981 100%);
+            transition: width 0.3s ease;
+        }
+        
+        .card {
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+            transition: all 0.3s ease;
+        }
+        
+        .card:hover {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        }
+        
+        .metric-card {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        
+        .alert-card {
+            border-left: 4px solid;
+        }
+        
+        .alert-critical { border-left-color: #EF4444; }
+        .alert-error { border-left-color: #F59E0B; }
+        .alert-warning { border-left-color: #F59E0B; }
+        .alert-info { border-left-color: #3B82F6; }
+        
+        .intervention-btn {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            transition: all 0.3s ease;
+        }
+        
+        .intervention-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+        }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <!-- Navigation -->
+    <nav class="bg-white shadow-sm border-b">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between h-16">
+                <div class="flex items-center">
+                    <i class="fas fa-robot text-2xl text-blue-600 mr-3"></i>
+                    <h1 class="text-xl font-semibold text-gray-900">OrchestratorAI Dashboard</h1>
+                </div>
+                <div class="flex items-center space-x-4">
+                    <span class="text-sm text-gray-500">Project: {{ project_id }}</span>
+                    <div class="flex items-center space-x-2">
+                        <div id="connection-status" class="w-3 h-3 rounded-full bg-red-500"></div>
+                        <span id="connection-text" class="text-sm text-gray-500">Disconnected</span>
+                    </div>
+                    <button id="refresh-btn" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors">
+                        <i class="fas fa-sync-alt mr-2"></i>Refresh
+                    </button>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <!-- Project Overview -->
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-6 mb-8">
+            <div class="metric-card p-6 rounded-lg">
+                <div class="flex items-center">
+                    <div class="flex-1">
+                        <p class="text-blue-100">Total Tasks</p>
+                        <p id="total-tasks" class="text-3xl font-bold">0</p>
+                    </div>
+                    <i class="fas fa-tasks text-4xl text-blue-200"></i>
+                </div>
+            </div>
+            
+            <div class="metric-card p-6 rounded-lg">
+                <div class="flex items-center">
+                    <div class="flex-1">
+                        <p class="text-blue-100">Completed</p>
+                        <p id="completed-tasks" class="text-3xl font-bold">0</p>
+                    </div>
+                    <i class="fas fa-check-circle text-4xl text-blue-200"></i>
+                </div>
+            </div>
+            
+            <div class="metric-card p-6 rounded-lg">
+                <div class="flex items-center">
+                    <div class="flex-1">
+                        <p class="text-blue-100">Progress</p>
+                        <p id="overall-progress" class="text-3xl font-bold">0%</p>
+                    </div>
+                    <i class="fas fa-chart-line text-4xl text-blue-200"></i>
+                </div>
+            </div>
+            
+            <div class="metric-card p-6 rounded-lg">
+                <div class="flex items-center">
+                    <div class="flex-1">
+                        <p class="text-blue-100">Status</p>
+                        <p id="project-status" class="text-3xl font-bold">Active</p>
+                    </div>
+                    <i class="fas fa-info-circle text-4xl text-blue-200"></i>
+                </div>
+            </div>
+        </div>
+
+        <!-- Progress Bar -->
+        <div class="card p-6 mb-8">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-lg font-semibold text-gray-900">Project Progress</h2>
+                <span id="progress-text" class="text-sm text-gray-500">0% Complete</span>
+            </div>
+            <div class="w-full bg-gray-200 rounded-full h-4">
+                <div id="progress-bar" class="progress-bar h-4 rounded-full" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <!-- Main Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Tasks Section -->
+            <div class="lg:col-span-2">
+                <div class="card p-6">
+                    <div class="flex items-center justify-between mb-6">
+                        <h2 class="text-lg font-semibold text-gray-900">Recent Tasks</h2>
+                        <div class="flex space-x-2">
+                            <select id="status-filter" class="border border-gray-300 rounded-md px-3 py-1 text-sm">
+                                <option value="">All Status</option>
+                                <option value="pending">Pending</option>
+                                <option value="in_progress">In Progress</option>
+                                <option value="completed">Completed</option>
+                                <option value="failed">Failed</option>
+                            </select>
+                            <input type="text" id="search-tasks" placeholder="Search tasks..." 
+                                   class="border border-gray-300 rounded-md px-3 py-1 text-sm">
+                        </div>
+                    </div>
+                    <div id="tasks-list" class="space-y-4">
+                        <!-- Tasks will be populated here -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- Alerts and Interventions -->
+            <div class="space-y-6">
+                <!-- Alerts -->
+                <div class="card p-6">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 class="text-lg font-semibold text-gray-900">Alerts</h3>
+                        <span id="alert-count" class="bg-red-100 text-red-800 text-xs font-medium px-2.5 py-0.5 rounded">0</span>
+                    </div>
+                    <div id="alerts-list" class="space-y-3">
+                        <!-- Alerts will be populated here -->
+                    </div>
+                </div>
+
+                <!-- Interventions -->
+                <div class="card p-6">
+                    <div class="flex items-center justify-between mb-4">
+                        <h3 class="text-lg font-semibold text-gray-900">Interventions</h3>
+                        <button id="create-intervention-btn" class="intervention-btn text-white px-4 py-2 rounded-md text-sm">
+                            <i class="fas fa-plus mr-2"></i>New
+                        </button>
+                    </div>
+                    <div id="interventions-list" class="space-y-3">
+                        <!-- Interventions will be populated here -->
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Performance and Resources -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-8">
+            <!-- Performance -->
+            <div class="card p-6">
+                <h3 class="text-lg font-semibold text-gray-900 mb-4">System Performance</h3>
+                <canvas id="performance-chart" width="400" height="200"></canvas>
+            </div>
+
+            <!-- Resources -->
+            <div class="card p-6">
+                <h3 class="text-lg font-semibold text-gray-900 mb-4">Resource Usage</h3>
+                <div id="resources-list" class="space-y-4">
+                    <!-- Resources will be populated here -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Intervention Modal -->
+    <div id="intervention-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden z-50">
+        <div class="flex items-center justify-center min-h-screen">
+            <div class="bg-white rounded-lg p-6 w-full max-w-md">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-lg font-semibold">Create Intervention</h3>
+                    <button id="close-modal" class="text-gray-400 hover:text-gray-600">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+                <form id="intervention-form">
+                    <div class="space-y-4">
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">Type</label>
+                            <select id="intervention-type" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
+                                <option value="task_priority_change">Task Priority Change</option>
+                                <option value="scope_adjustment">Scope Adjustment</option>
+                                <option value="agent_reassignment">Agent Reassignment</option>
+                                <option value="workflow_pause">Pause Workflow</option>
+                                <option value="workflow_resume">Resume Workflow</option>
+                                <option value="workflow_cancel">Cancel Workflow</option>
+                                <option value="system_configuration">System Configuration</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">Title</label>
+                            <input type="text" id="intervention-title" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">Description</label>
+                            <textarea id="intervention-description" rows="3" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2"></textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">Priority</label>
+                            <select id="intervention-priority" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
+                                <option value="low">Low</option>
+                                <option value="medium" selected>Medium</option>
+                                <option value="high">High</option>
+                                <option value="critical">Critical</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex justify-end space-x-3 mt-6">
+                        <button type="button" id="cancel-intervention" class="bg-gray-300 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-400">
+                            Cancel
+                        </button>
+                        <button type="submit" class="intervention-btn text-white px-4 py-2 rounded-md">
+                            Create
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Dashboard JavaScript
+        class Dashboard {
+            constructor() {
+                this.sessionId = null;
+                this.websocket = null;
+                this.metrics = null;
+                this.charts = {};
+                
+                this.initialize();
+            }
+            
+            async initialize() {
+                await this.createSession();
+                this.setupWebSocket();
+                this.setupEventListeners();
+                this.loadInitialData();
+                this.startPeriodicRefresh();
+            }
+            
+            async createSession() {
+                try {
+                    const response = await fetch('/api/session', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                    const data = await response.json();
+                    this.sessionId = data.session_id;
+                } catch (error) {
+                    console.error('Failed to create session:', error);
+                }
+            }
+            
+            setupWebSocket() {
+                if (!this.sessionId) return;
+                
+                this.websocket = new WebSocket(`ws://${window.location.host}/ws/${this.sessionId}`);
+                
+                this.websocket.onopen = () => {
+                    this.updateConnectionStatus(true);
+                };
+                
+                this.websocket.onmessage = (event) => {
+                    const message = JSON.parse(event.data);
+                    this.handleWebSocketMessage(message);
+                };
+                
+                this.websocket.onclose = () => {
+                    this.updateConnectionStatus(false);
+                    // Reconnect after 5 seconds
+                    setTimeout(() => this.setupWebSocket(), 5000);
+                };
+                
+                this.websocket.onerror = (error) => {
+                    console.error('WebSocket error:', error);
+                    this.updateConnectionStatus(false);
+                };
+            }
+            
+            updateConnectionStatus(connected) {
+                const statusElement = document.getElementById('connection-status');
+                const textElement = document.getElementById('connection-text');
+                
+                if (connected) {
+                    statusElement.className = 'w-3 h-3 rounded-full bg-green-500';
+                    textElement.textContent = 'Connected';
+                    textElement.className = 'text-sm text-green-600';
+                } else {
+                    statusElement.className = 'w-3 h-3 rounded-full bg-red-500';
+                    textElement.textContent = 'Disconnected';
+                    textElement.className = 'text-sm text-red-600';
+                }
+            }
+            
+            handleWebSocketMessage(message) {
+                switch (message.type) {
+                    case 'initial_metrics':
+                    case 'metrics_update':
+                        this.updateMetrics(message.metrics);
+                        break;
+                    case 'intervention_created':
+                        this.showNotification('Intervention created successfully', 'success');
+                        this.loadInterventions();
+                        break;
+                    case 'intervention_executed':
+                        this.showNotification('Intervention executed', 'success');
+                        this.loadInterventions();
+                        break;
+                    case 'error':
+                        this.showNotification(message.message, 'error');
+                        break;
+                }
+            }
+            
+            setupEventListeners() {
+                // Refresh button
+                document.getElementById('refresh-btn').addEventListener('click', () => {
+                    this.loadInitialData();
+                });
+                
+                // Filters
+                document.getElementById('status-filter').addEventListener('change', () => {
+                    this.applyFilters();
+                });
+                
+                document.getElementById('search-tasks').addEventListener('input', () => {
+                    this.applyFilters();
+                });
+                
+                // Intervention modal
+                document.getElementById('create-intervention-btn').addEventListener('click', () => {
+                    this.showInterventionModal();
+                });
+                
+                document.getElementById('close-modal').addEventListener('click', () => {
+                    this.hideInterventionModal();
+                });
+                
+                document.getElementById('cancel-intervention').addEventListener('click', () => {
+                    this.hideInterventionModal();
+                });
+                
+                document.getElementById('intervention-form').addEventListener('submit', (e) => {
+                    e.preventDefault();
+                    this.createIntervention();
+                });
+            }
+            
+            async loadInitialData() {
+                try {
+                    const response = await fetch('/api/metrics');
+                    const metrics = await response.json();
+                    this.updateMetrics(metrics);
+                    
+                    this.loadInterventions();
+                } catch (error) {
+                    console.error('Failed to load initial data:', error);
+                }
+            }
+            
+            updateMetrics(metrics) {
+                this.metrics = metrics;
+                
+                // Update project overview
+                const project = metrics.project_summary;
+                document.getElementById('total-tasks').textContent = project.total_tasks;
+                document.getElementById('completed-tasks').textContent = project.completed_tasks;
+                document.getElementById('overall-progress').textContent = `${project.overall_progress.toFixed(1)}%`;
+                document.getElementById('project-status').textContent = project.status;
+                
+                // Update progress bar
+                const progressBar = document.getElementById('progress-bar');
+                const progressText = document.getElementById('progress-text');
+                progressBar.style.width = `${project.overall_progress}%`;
+                progressText.textContent = `${project.overall_progress.toFixed(1)}% Complete`;
+                
+                // Update tasks
+                this.updateTasksList(metrics.task_summaries);
+                
+                // Update alerts
+                this.updateAlertsList(metrics.alert_summary);
+                
+                // Update resources
+                this.updateResourcesList(metrics.resource_summaries);
+                
+                // Update performance chart
+                this.updatePerformanceChart(metrics.performance_summaries);
+            }
+            
+            updateTasksList(tasks) {
+                const container = document.getElementById('tasks-list');
+                container.innerHTML = '';
+                
+                tasks.forEach(task => {
+                    const taskElement = this.createTaskElement(task);
+                    container.appendChild(taskElement);
+                });
+            }
+            
+            createTaskElement(task) {
+                const div = document.createElement('div');
+                div.className = 'card p-4';
+                
+                const statusClass = this.getStatusClass(task.status);
+                const progressPercent = task.progress || 0;
+                
+                div.innerHTML = `
+                    <div class="flex items-center justify-between mb-2">
+                        <h4 class="font-medium text-gray-900">${task.description}</h4>
+                        <span class="px-2 py-1 text-xs font-medium rounded-full ${statusClass}">
+                            ${task.status.replace('_', ' ')}
+                        </span>
+                    </div>
+                    <div class="flex items-center justify-between text-sm text-gray-500 mb-2">
+                        <span>ID: ${task.task_id}</span>
+                        <span>Agent: ${task.assigned_agent || 'Unassigned'}</span>
+                    </div>
+                    <div class="w-full bg-gray-200 rounded-full h-2 mb-2">
+                        <div class="progress-bar h-2 rounded-full" style="width: ${progressPercent}%"></div>
+                    </div>
+                    <div class="flex justify-between text-xs text-gray-500">
+                        <span>Progress: ${progressPercent.toFixed(1)}%</span>
+                        <span>Retries: ${task.retry_count}</span>
+                    </div>
+                `;
+                
+                return div;
+            }
+            
+            updateAlertsList(alertSummary) {
+                const container = document.getElementById('alerts-list');
+                const countElement = document.getElementById('alert-count');
+                
+                const totalAlerts = alertSummary.critical_alerts + alertSummary.error_alerts + alertSummary.warning_alerts;
+                countElement.textContent = totalAlerts;
+                
+                if (totalAlerts > 0) {
+                    countElement.className = 'bg-red-100 text-red-800 text-xs font-medium px-2.5 py-0.5 rounded';
+                } else {
+                    countElement.className = 'bg-green-100 text-green-800 text-xs font-medium px-2.5 py-0.5 rounded';
+                }
+                
+                container.innerHTML = '';
+                
+                alertSummary.recent_alerts.forEach(alert => {
+                    const alertElement = this.createAlertElement(alert);
+                    container.appendChild(alertElement);
+                });
+            }
+            
+            createAlertElement(alert) {
+                const div = document.createElement('div');
+                div.className = `alert-card p-3 alert-${alert.severity}`;
+                
+                div.innerHTML = `
+                    <div class="flex items-start">
+                        <i class="fas fa-exclamation-triangle mt-1 mr-3 text-${this.getAlertColor(alert.severity)}"></i>
+                        <div class="flex-1">
+                            <h5 class="font-medium text-gray-900">${alert.title}</h5>
+                            <p class="text-sm text-gray-600">${alert.message}</p>
+                            <p class="text-xs text-gray-500 mt-1">${new Date(alert.created_at).toLocaleString()}</p>
+                        </div>
+                    </div>
+                `;
+                
+                return div;
+            }
+            
+            updateResourcesList(resources) {
+                const container = document.getElementById('resources-list');
+                container.innerHTML = '';
+                
+                resources.forEach(resource => {
+                    const resourceElement = this.createResourceElement(resource);
+                    container.appendChild(resourceElement);
+                });
+            }
+            
+            createResourceElement(resource) {
+                const div = document.createElement('div');
+                div.className = 'flex items-center justify-between p-3 bg-gray-50 rounded-lg';
+                
+                const usagePercent = resource.usage_percentage || 0;
+                const colorClass = usagePercent > 80 ? 'text-red-600' : usagePercent > 60 ? 'text-yellow-600' : 'text-green-600';
+                
+                div.innerHTML = `
+                    <div>
+                        <h5 class="font-medium text-gray-900">${resource.resource_type}</h5>
+                        <p class="text-sm text-gray-500">${resource.current_usage} ${resource.unit}</p>
+                    </div>
+                    <div class="text-right">
+                        <p class="font-medium ${colorClass}">${usagePercent.toFixed(1)}%</p>
+                        <p class="text-xs text-gray-500">${resource.trend || 'stable'}</p>
+                    </div>
+                `;
+                
+                return div;
+            }
+            
+            updatePerformanceChart(performance) {
+                const ctx = document.getElementById('performance-chart').getContext('2d');
+                
+                if (this.charts.performance) {
+                    this.charts.performance.destroy();
+                }
+                
+                const labels = performance.map(p => p.component);
+                const data = performance.map(p => p.response_time_avg || 0);
+                
+                this.charts.performance = new Chart(ctx, {
+                    type: 'line',
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: 'Response Time (ms)',
+                            data: data,
+                            borderColor: '#3B82F6',
+                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                            tension: 0.4
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                beginAtZero: true
+                            }
+                        }
+                    }
+                });
+            }
+            
+            async loadInterventions() {
+                try {
+                    const [pendingResponse, completedResponse] = await Promise.all([
+                        fetch('/api/interventions/pending'),
+                        fetch('/api/interventions/completed?limit=5')
+                    ]);
+                    
+                    const pending = await pendingResponse.json();
+                    const completed = await completedResponse.json();
+                    
+                    this.updateInterventionsList(pending, completed);
+                } catch (error) {
+                    console.error('Failed to load interventions:', error);
+                }
+            }
+            
+            updateInterventionsList(pending, completed) {
+                const container = document.getElementById('interventions-list');
+                container.innerHTML = '';
+                
+                [...pending, ...completed].forEach(intervention => {
+                    const interventionElement = this.createInterventionElement(intervention);
+                    container.appendChild(interventionElement);
+                });
+            }
+            
+            createInterventionElement(intervention) {
+                const div = document.createElement('div');
+                div.className = 'card p-3';
+                
+                const statusClass = this.getInterventionStatusClass(intervention.status);
+                
+                div.innerHTML = `
+                    <div class="flex items-center justify-between mb-2">
+                        <h5 class="font-medium text-gray-900">${intervention.title}</h5>
+                        <span class="px-2 py-1 text-xs font-medium rounded-full ${statusClass}">
+                            ${intervention.status}
+                        </span>
+                    </div>
+                    <p class="text-sm text-gray-600 mb-2">${intervention.description}</p>
+                    <div class="flex justify-between text-xs text-gray-500">
+                        <span>${intervention.type.replace('_', ' ')}</span>
+                        <span>${new Date(intervention.requested_at).toLocaleString()}</span>
+                    </div>
+                    ${intervention.status === 'pending' ? `
+                        <button onclick="dashboard.executeIntervention('${intervention.id}')" 
+                                class="mt-2 w-full bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700">
+                            Execute
+                        </button>
+                    ` : ''}
+                `;
+                
+                return div;
+            }
+            
+            async createIntervention() {
+                const formData = {
+                    type: document.getElementById('intervention-type').value,
+                    title: document.getElementById('intervention-title').value,
+                    description: document.getElementById('intervention-description').value,
+                    priority: document.getElementById('intervention-priority').value,
+                    status: 'pending',
+                    requested_by: 'dashboard_user',
+                    requested_at: new Date().toISOString(),
+                    target_component: 'system',
+                    parameters: {}
+                };
+                
+                try {
+                    const response = await fetch('/api/interventions', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(formData)
+                    });
+                    
+                    if (response.ok) {
+                        this.hideInterventionModal();
+                        this.showNotification('Intervention created successfully', 'success');
+                        this.loadInterventions();
+                    } else {
+                        throw new Error('Failed to create intervention');
+                    }
+                } catch (error) {
+                    console.error('Failed to create intervention:', error);
+                    this.showNotification('Failed to create intervention', 'error');
+                }
+            }
+            
+            async executeIntervention(interventionId) {
+                try {
+                    const response = await fetch(`/api/interventions/${interventionId}/execute`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ executor_id: 'dashboard_user' })
+                    });
+                    
+                    if (response.ok) {
+                        this.showNotification('Intervention executed successfully', 'success');
+                        this.loadInterventions();
+                    } else {
+                        throw new Error('Failed to execute intervention');
+                    }
+                } catch (error) {
+                    console.error('Failed to execute intervention:', error);
+                    this.showNotification('Failed to execute intervention', 'error');
+                }
+            }
+            
+            showInterventionModal() {
+                document.getElementById('intervention-modal').classList.remove('hidden');
+            }
+            
+            hideInterventionModal() {
+                document.getElementById('intervention-modal').classList.add('hidden');
+                document.getElementById('intervention-form').reset();
+            }
+            
+            applyFilters() {
+                const statusFilter = document.getElementById('status-filter').value;
+                const searchQuery = document.getElementById('search-tasks').value.toLowerCase();
+                
+                const taskElements = document.querySelectorAll('#tasks-list > div');
+                taskElements.forEach(element => {
+                    const status = element.querySelector('.rounded-full').textContent.toLowerCase();
+                    const description = element.querySelector('h4').textContent.toLowerCase();
+                    
+                    const statusMatch = !statusFilter || status.includes(statusFilter);
+                    const searchMatch = !searchQuery || description.includes(searchQuery);
+                    
+                    element.style.display = statusMatch && searchMatch ? 'block' : 'none';
+                });
+            }
+            
+            startPeriodicRefresh() {
+                setInterval(() => {
+                    if (this.websocket && this.websocket.readyState === WebSocket.OPEN) {
+                        this.websocket.send(JSON.stringify({ type: 'ping' }));
+                    }
+                }, 30000); // Ping every 30 seconds
+            }
+            
+            getStatusClass(status) {
+                switch (status) {
+                    case 'completed': return 'bg-green-100 text-green-800';
+                    case 'in_progress': return 'bg-blue-100 text-blue-800';
+                    case 'failed': return 'bg-red-100 text-red-800';
+                    case 'pending': return 'bg-yellow-100 text-yellow-800';
+                    default: return 'bg-gray-100 text-gray-800';
+                }
+            }
+            
+            getAlertColor(severity) {
+                switch (severity) {
+                    case 'critical': return 'red';
+                    case 'error': return 'orange';
+                    case 'warning': return 'yellow';
+                    case 'info': return 'blue';
+                    default: return 'gray';
+                }
+            }
+            
+            getInterventionStatusClass(status) {
+                switch (status) {
+                    case 'completed': return 'bg-green-100 text-green-800';
+                    case 'in_progress': return 'bg-blue-100 text-blue-800';
+                    case 'failed': return 'bg-red-100 text-red-800';
+                    case 'pending': return 'bg-yellow-100 text-yellow-800';
+                    default: return 'bg-gray-100 text-gray-800';
+                }
+            }
+            
+            showNotification(message, type) {
+                // Simple notification - could be enhanced with a proper notification library
+                console.log(`${type.toUpperCase()}: ${message}`);
+            }
+        }
+        
+        // Initialize dashboard when page loads
+        document.addEventListener('DOMContentLoaded', () => {
+            window.dashboard = new Dashboard();
+        });
+    </script>
+</body>
+</html> 

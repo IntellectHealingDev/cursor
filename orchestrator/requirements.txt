@@ -12,6 +12,13 @@ psutil>=5.9.0  # System monitoring
 pytest>=7.0.0  # Testing framework
 pytest-asyncio>=0.21.0  # Async testing support
 
+# Web framework dependencies for Project Dashboard
+fastapi>=0.104.0  # Web framework
+uvicorn>=0.24.0  # ASGI server
+jinja2>=3.1.0  # Template engine
+aiofiles>=23.2.0  # Async file operations
+websockets>=12.0  # WebSocket support for real-time updates
+
 # Security dependencies
 cryptography>=41.0.0  # Encryption and certificate management
 pycryptodome>=3.19.0  # Additional cryptographic functions

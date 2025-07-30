@@ -38,6 +38,10 @@ mcp:
     dockashell:
       command: "dockashell"
       args: ["serve"]
+    hitl:
+      command: "python"
+      args: ["-m", "src.tools.hitl_tools"]
+      description: "Human-in-the-Loop MCP server for agent-human interaction"
 
 openai:
   default_model: "gpt-4o"
