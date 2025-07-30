@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "zen": {
+      "command": "/root/code/IntellectualHealing/zen-mcp-server/zen-mcp-server"
+    },
+    "package-docs": {
+      "command": "npx",
+      "args": ["-y", "mcp-package-docs"]
+    },
+    "github": {
+      "type": "local",
+      "command": "docker",
+      "args": [
+        "run",
+        "-d",
+        "--name", "github-mcp-server",
+        "-p", "3000:3000",
+        "-e", "GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PERSONAL_ACCESS_TOKEN}",
+        "-e", "GITHUB_TOOLSETS=all",
+        "--restart", "unless-stopped",
+        "ghcr.io/github/github-mcp-server:latest"
+      ],
+      "isBackground": true,
+      "tools": ["*"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}"
+      }
+    },
+    "dockashell": {
+      "command": "dockashell",
+      "args": ["serve"]
+    }
+  }
+}

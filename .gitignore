@@ -1,0 +1,76 @@
+# Project specific
+.cursor/
+cursor/
+mcp-servers/
+
+# General
+**/.env
+
+# Python
+**/__pycache__/
+**/*.py[cod]
+**/*.pyo
+**/*.pyd
+**/*.pyc
+
+# Jupyter Notebooks
+**/.ipynb_checkpoints/
+
+# macOS
+**/.DS_Store
+
+# VSCode
+**/.vscode/
+
+# Logs
+**/*.log
+**/logs/
+**/log/
+
+# System files
+**/Thumbs.db
+
+# Python virtual environments (redundant, but explicit)
+**/venv/
+**/.venv/
+
+# Temporal local database
+**/temporal.db
+
+# Docker
+**/*.pid
+**/*.sock
+
+# Test and coverage outputs
+**/.coverage
+**/htmlcov/
+**/.tox/
+**/.nox/
+**/.cache/
+**/pytest_cache/
+
+# Build artifacts
+**/build/
+**/dist/
+**/*.egg-info/
+**/.eggs/
+
+# Node.js
+**/node_modules/
+**/npm-debug.log*
+**/yarn-debug.log*
+**/yarn-error.log*
+
+# Secrets and credentials
+**/secrets.*
+**/*.secret
+**/*.key
+**/*.pem
+**/*.crt
+
+# Editor swap/backup files
+**/*~
+**/*.swp
+**/*.swo
+**/*.bak
+
