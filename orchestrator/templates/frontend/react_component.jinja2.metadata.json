@@ -1,0 +1,51 @@
+{
+  "name": "react_component",
+  "version": "1.0.0",
+  "description": "A reusable React TypeScript component template with props interface",
+  "author": "orchestrator-ai",
+  "created_at": "2025-01-27T00:00:00",
+  "updated_at": "2025-01-27T00:00:00",
+  "tags": ["react", "typescript", "component", "frontend"],
+  "category": "frontend",
+  "complexity": "low",
+  "dependencies": ["react", "typescript"],
+  "context_dependencies": {
+    "react_version": ">=16.8.0",
+    "typescript_version": ">=4.0.0"
+  },
+  "validation_rules": {
+    "required_variables": ["component_name", "props"],
+    "variable_types": {
+      "component_name": "string",
+      "component_props_type": "string",
+      "props": "array",
+      "content": "string"
+    }
+  },
+  "examples": [
+    {
+      "name": "Simple Button Component",
+      "variables": {
+        "component_name": "Button",
+        "component_props_type": "ButtonProps",
+        "props": [
+          {"name": "text", "type": "string", "required": true},
+          {"name": "onClick", "type": "() => void", "required": false}
+        ],
+        "content": "<button onClick={onClick}>{text}</button>"
+      }
+    },
+    {
+      "name": "User Card Component",
+      "variables": {
+        "component_name": "UserCard",
+        "component_props_type": "UserCardProps",
+        "props": [
+          {"name": "user", "type": "User", "required": true},
+          {"name": "onEdit", "type": "(user: User) => void", "required": false}
+        ],
+        "content": "<div><h3>{user.name}</h3><p>{user.email}</p></div>"
+      }
+    }
+  ]
+} 

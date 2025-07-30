@@ -1,0 +1,85 @@
+{
+  "name": "fastapi_endpoint",
+  "version": "1.0.0",
+  "description": "A FastAPI endpoint template with request/response models and optional authentication",
+  "author": "orchestrator-ai",
+  "created_at": "2025-01-27T00:00:00",
+  "updated_at": "2025-01-27T00:00:00",
+  "tags": ["fastapi", "python", "api", "backend", "endpoint"],
+  "category": "backend",
+  "complexity": "medium",
+  "dependencies": ["fastapi", "pydantic", "uvicorn"],
+  "context_dependencies": {
+    "python_version": ">=3.8",
+    "fastapi_version": ">=0.100.0"
+  },
+  "validation_rules": {
+    "required_variables": [
+      "endpoint_prefix", "endpoint_tag", "request_model", "response_model",
+      "http_method", "endpoint_path", "endpoint_function_name",
+      "request_fields", "response_fields"
+    ],
+    "variable_types": {
+      "endpoint_prefix": "string",
+      "endpoint_tag": "string",
+      "request_model": "string",
+      "response_model": "string",
+      "http_method": "string",
+      "endpoint_path": "string",
+      "endpoint_function_name": "string",
+      "request_fields": "array",
+      "response_fields": "array",
+      "auth_required": "boolean",
+      "endpoint_description": "string",
+      "business_logic": "string"
+    }
+  },
+  "examples": [
+    {
+      "name": "User Registration Endpoint",
+      "variables": {
+        "endpoint_prefix": "/api/v1",
+        "endpoint_tag": "users",
+        "request_model": "UserRegistration",
+        "response_model": "UserRegistration",
+        "http_method": "post",
+        "endpoint_path": "/register",
+        "endpoint_function_name": "register_user",
+        "auth_required": false,
+        "endpoint_description": "Register a new user",
+        "request_fields": [
+          {"name": "username", "type": "str", "description": "Username for the account"},
+          {"name": "email", "type": "str", "description": "Email address"},
+          {"name": "password", "type": "str", "description": "Password"}
+        ],
+        "response_fields": [
+          {"name": "user_id", "type": "str", "description": "Generated user ID"},
+          {"name": "username", "type": "str", "description": "Username"},
+          {"name": "email", "type": "str", "description": "Email address"},
+          {"name": "created_at", "type": "str", "description": "Creation timestamp"}
+        ]
+      }
+    },
+    {
+      "name": "Protected User Profile Endpoint",
+      "variables": {
+        "endpoint_prefix": "/api/v1",
+        "endpoint_tag": "users",
+        "request_model": "UserProfile",
+        "response_model": "UserProfile",
+        "http_method": "get",
+        "endpoint_path": "/profile",
+        "endpoint_function_name": "get_user_profile",
+        "auth_required": true,
+        "endpoint_description": "Get current user profile",
+        "request_fields": [],
+        "response_fields": [
+          {"name": "user_id", "type": "str", "description": "User ID"},
+          {"name": "username", "type": "str", "description": "Username"},
+          {"name": "email", "type": "str", "description": "Email address"},
+          {"name": "profile_data", "type": "dict", "description": "Additional profile data"}
+        ]
+      }
+    }
+  ]
+} 

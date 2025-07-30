@@ -1,0 +1,27 @@
+import React from 'react';
+import { {{ component_props_type }} } from './types';
+
+interface {{ component_name }}Props {
+  {% for prop in props %}
+  {{ prop.name }}{% if prop.required %}{% else %}?{% endif %}: {{ prop.type }};
+  {% endfor %}
+}
+
+export const {{ component_name }}: React.FC<{{ component_name }}Props> = ({
+  {% for prop in props %}
+  {{ prop.name }}{% if not loop.last %},{% endif %}
+  {% endfor %}
+}) => {
+  return (
+    <div className="{{ component_name.lower() }}-container">
+      {% if content %}
+      {{ content }}
+      {% else %}
+      <h2>{{ component_name }}</h2>
+      <p>This is a {{ component_name }} component.</p>
+      {% endif %}
+    </div>
+  );
+};
+
+export default {{ component_name }}; 

@@ -14,6 +14,8 @@ Orchestrator AI is built on several key components:
 - **Communication System**: Robust inter-agent communication and workflow orchestration
 - **Progress Tracking**: Comprehensive monitoring and alerting system
 - **Error Handling and Recovery**: Automated error analysis, circuit breakers, and recovery mechanisms
+- **Library Evaluation System**: Intelligent "Buy vs. Build" decision making with package analysis and security scanning
+- **Template Engine**: Jinja2-based templating system for cost optimization and code pattern reuse
 
 ## Prerequisites
 
@@ -114,6 +116,18 @@ The system uses several MCP servers for enhanced capabilities:
    }
    ```
 
+5. **DuckDuckGo MCP Server** (Configured)
+   ```json
+   {
+     "mcpServers": {
+       "duckduckgo": {
+         "command": "npx",
+         "args": ["-y", "duckduckgo-mcp-server"]
+       }
+     }
+   }
+   ```
+
 ## Project Structure
 
 ```
@@ -180,6 +194,8 @@ For detailed information about system components, see the `docs/` directory:
 - **Hierarchical Management**: `docs/phase_3.1_hierarchical_management.md`
 - **Communication System**: `docs/phase_3.2_communication_system.md`
 - **Error Handling**: `docs/phase_3.3_error_handling_and_recovery.md`
+- **Library Evaluation System**: `docs/PHASE_4_2_DOCUMENTATION.md`
+- **Template Engine**: `docs/phase_4.3_template_engine.md`
 - **Development Plan**: `docs/DEV_PLANS.md`
 
 ## Contributing

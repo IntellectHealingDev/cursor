@@ -23,6 +23,7 @@ from ..agents.planner import PlannerAgent
 from ..agents.requirements import RequirementsAgent
 from ..agents.test_quality_critic import TestQualityCriticAgent
 from ..agents.code_reviewer import CodeReviewerAgent
+from ..agents.library_evaluation import LibraryEvaluationAgent
 from .communication_system import AgentWorkflow, SignalType, WorkflowSignal, WorkflowState
 
 
@@ -48,6 +49,8 @@ async def create_agent(agent_type: str, agent_config: Dict[str, Any]) -> BaseDev
             return TestQualityCriticAgent(**agent_config)
         elif agent_type == "code_reviewer":
             return CodeReviewerAgent(**agent_config)
+        elif agent_type == "library_evaluation":
+            return LibraryEvaluationAgent(**agent_config)
         else:
             raise ValueError(f"Unknown agent type: {agent_type}")
     except Exception as e:

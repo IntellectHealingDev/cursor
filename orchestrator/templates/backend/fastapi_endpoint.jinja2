@@ -1,0 +1,57 @@
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel
+from typing import List, Optional
+{% if auth_required %}
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+{% endif %}
+
+router = APIRouter(prefix="{{ endpoint_prefix }}", tags=["{{ endpoint_tag }}"])
+
+{% if auth_required %}
+security = HTTPBearer()
+{% endif %}
+
+# Pydantic models
+class {{ request_model }}Request(BaseModel):
+    {% for field in request_fields %}
+    {{ field.name }}: {{ field.type }}{% if field.description %}  # {{ field.description }}{% endif %}
+    {% endfor %}
+
+class {{ response_model }}Response(BaseModel):
+    {% for field in response_fields %}
+    {{ field.name }}: {{ field.type }}{% if field.description %}  # {{ field.description }}{% endif %}
+    {% endfor %}
+
+{% if auth_required %}
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    """Get current authenticated user."""
+    # TODO: Implement authentication logic
+    return {"user_id": "user_123", "username": "test_user"}
+{% endif %}
+
+@router.{{ http_method }}("{{ endpoint_path }}", response_model={{ response_model }}Response)
+{% if auth_required %}
+async def {{ endpoint_function_name }}(request: {{ request_model }}Request, current_user = Depends(get_current_user)):
+{% else %}
+async def {{ endpoint_function_name }}(request: {{ request_model }}Request):
+{% endif %}
+    """
+    {{ endpoint_description }}
+    """
+    try:
+        # TODO: Implement business logic here
+        {% if business_logic %}
+        {{ business_logic }}
+        {% else %}
+        # Process the request
+        result = {
+            {% for field in response_fields %}
+            "{{ field.name }}": request.{{ field.name }}{% if not loop.last %},{% endif %}
+            {% endfor %}
+        }
+        {% endif %}
+        
+        return {{ response_model }}Response(**result)
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e)) 
