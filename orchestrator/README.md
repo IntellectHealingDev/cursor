@@ -217,18 +217,7 @@ project_state = await orchestrator.initialize_project(
 
 ## Documentation
 
-For detailed information about system components, see the `docs/` directory:
-
-- **Quality Assurance System**: `docs/phase_2.3_quality_assurance.md`
-- **Hierarchical Management**: `docs/phase_3.1_hierarchical_management.md`
-- **Communication System**: `docs/phase_3.2_communication_system.md`
-- **Error Handling**: `docs/phase_3.3_error_handling_and_recovery.md`
-- **Library Evaluation System**: `docs/PHASE_4_2_DOCUMENTATION.md`
-- **Template Engine**: `docs/phase_4.3_template_engine.md`
-- **Security Implementation**: `docs/phase_5.1_security_implementation.md`
-- **Observability Stack**: `docs/phase_5.2_observability_stack.md`
-- **Monitoring and Alerts**: `docs/phase_implementations/phase_5.3_monitoring_and_alerts.md`
-- **Development Plan**: `docs/DEV_PLANS.md`
+For detailed information about system components, see the `docs/` directory
 
 ## Contributing
 
