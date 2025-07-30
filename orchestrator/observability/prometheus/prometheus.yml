@@ -1,0 +1,48 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  # - "first_rules.yml"
+  # - "second_rules.yml"
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # OrchestratorAI application metrics
+  - job_name: 'orchestrator-ai'
+    static_configs:
+      - targets: ['host.docker.internal:8888']  # OTel Collector metrics endpoint
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+
+  # OpenTelemetry Collector
+  - job_name: 'otel-collector'
+    static_configs:
+      - targets: ['otel-collector:8888']
+    metrics_path: '/metrics'
+    scrape_interval: 10s
+
+  # Jaeger metrics
+  - job_name: 'jaeger'
+    static_configs:
+      - targets: ['jaeger:14269']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+
+  # Grafana metrics
+  - job_name: 'grafana'
+    static_configs:
+      - targets: ['grafana:3000']
+    metrics_path: '/metrics'
+    scrape_interval: 15s
+
+  # Temporal metrics (if running)
+  - job_name: 'temporal'
+    static_configs:
+      - targets: ['host.docker.internal:7233']
+    metrics_path: '/metrics'
+    scrape_interval: 15s 
