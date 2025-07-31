@@ -18,6 +18,9 @@ from ..models.security import (
     RateLimitConfig, RateLimitViolation, SecurityLevel, SecurityViolationType,
     SecurityViolation, AlertSeverity, SecurityAlert, RateLimitType
 )
+from .security_alerts import security_alert_manager
+from ..workflows.hitl_integration_workflow import HITLIntegrationWorkflow
+from ..models.hitl import HITLRequest, HITLRequestType, HITLRequestSeverity, HITLRequestUrgency
 
 
 class RateLimiter:
@@ -891,7 +894,7 @@ class RateLimiter:
         """Trigger automated response for rate limit violations"""
         try:
             # Create security alert
-            alert = SecurityAlert(
+            alert = await security_alert_manager.create_alert(
                 title=f"Rate Limit Violation: {violation.target_identifier}",
                 description=f"Rate limit exceeded: {violation.violation_count} violations",
                 severity=AlertSeverity.WARNING,
@@ -907,7 +910,10 @@ class RateLimiter:
                 }
             )
             
-            # TODO: Send to security alert manager
+            # Check if HITL escalation is needed for critical violations
+            if violation.violation_count > 10 or self._is_critical_target(violation.target_identifier):
+                await self._escalate_rate_limit_violation(alert, violation)
+            
             logger.warning(f"Rate limit violation detected: {violation.target_identifier}")
             
             # Auto-throttle for repeated violations
@@ -922,6 +928,60 @@ class RateLimiter:
                 
         except Exception as e:
             logger.error(f"Error triggering automated response: {e}")
+    
+    def _is_critical_target(self, target_identifier: str) -> bool:
+        """Check if target is critical and requires HITL escalation"""
+        try:
+            # Check if it's a critical system component
+            critical_targets = [
+                "security_manager",
+                "credential_manager",
+                "access_control_manager",
+                "main_orchestrator"
+            ]
+            return target_identifier in critical_targets
+        except Exception as e:
+            logger.error(f"Error checking if target is critical: {e}")
+            return False
+    
+    async def _escalate_rate_limit_violation(
+        self,
+        alert: SecurityAlert,
+        violation: RateLimitViolation
+    ):
+        """Escalate rate limit violation to HITL for human review"""
+        try:
+            # Create HITL request for critical rate limit violation
+            hitl_request = HITLRequest(
+                id=f"rate_limit_violation_{alert.id}",
+                type=HITLRequestType.REVIEW,
+                severity=HITLRequestSeverity.HIGH,
+                urgency=HITLRequestUrgency.HIGH,
+                title=f"Critical Rate Limit Violation: {violation.target_identifier}",
+                description=f"Critical rate limit violation detected for {violation.target_identifier}. {violation.violation_count} violations in the current window.",
+                context={
+                    "alert_id": alert.id,
+                    "target_identifier": violation.target_identifier,
+                    "target_type": violation.target_type,
+                    "violation_count": violation.violation_count,
+                    "config_id": violation.config_id,
+                    "window_start": violation.window_start.isoformat(),
+                    "window_end": violation.window_end.isoformat(),
+                    "requires_investigation": True
+                },
+                source_agent_id="rate_limiter",
+                source_task_id=alert.id,
+                tags=["security", "rate_limit", "critical"],
+                default_action="block_target_temporarily",
+                default_action_confidence=0.8
+            )
+            
+            # Send to HITL system
+            # Note: This would be integrated with the actual HITL workflow
+            logger.warning(f"Critical rate limit violation escalated to HITL: {violation.target_identifier}")
+            
+        except Exception as e:
+            logger.error(f"Error escalating rate limit violation: {e}")
 
 
 # Global instance

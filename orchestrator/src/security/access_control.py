@@ -713,13 +713,35 @@ class AccessControlManager:
             
             # IP-based conditions
             if "allowed_ips" in conditions:
-                # TODO: Implement IP checking
-                pass
+                # Get client IP from context (this would be passed from the request)
+                client_ip = conditions.get("client_ip")
+                if client_ip:
+                    from .ip_access_control import ip_access_control_manager
+                    ip_validation = await ip_access_control_manager.validate_ip_access(
+                        ip_address=client_ip,
+                        agent_id=agent_id,
+                        resource_type=resource_type.value,
+                        resource_identifier=resource_identifier
+                    )
+                    if not ip_validation["allowed"]:
+                        return False
             
             # Rate limiting conditions
             if "rate_limit" in conditions:
-                # TODO: Implement rate limiting
-                pass
+                rate_limit_config = conditions["rate_limit"]
+                from .rate_limiter import rate_limiter
+                
+                # Check rate limit
+                rate_check = await rate_limiter.check_rate_limit(
+                    target_type=rate_limit_config.get("target_type", "agent"),
+                    target_identifier=rate_limit_config.get("target_identifier", agent_id),
+                    rate_limit_type=rate_limit_config.get("rate_limit_type", "requests_per_minute"),
+                    value=rate_limit_config.get("value", 1),
+                    agent_id=agent_id
+                )
+                
+                if not rate_check["allowed"]:
+                    return False
             
             return True
             

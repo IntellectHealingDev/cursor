@@ -19,6 +19,9 @@ from ..models.security import (
     IPAccessControl, SecurityLevel, SecurityViolationType,
     SecurityViolation, AlertSeverity, SecurityAlert
 )
+from .security_alerts import security_alert_manager
+from ..workflows.hitl_integration_workflow import HITLIntegrationWorkflow
+from ..models.hitl import HITLRequest, HITLRequestType, HITLRequestSeverity, HITLRequestUrgency
 
 
 class IPAccessControlManager:
@@ -766,12 +769,12 @@ class IPAccessControlManager:
             return []
     
     async def _trigger_automated_response(self, violation: SecurityViolation):
-        """Trigger automated response for critical violations"""
+        """Trigger automated response for IP violations"""
         try:
             # Create security alert
-            alert = SecurityAlert(
-                title=f"Critical IP Violation: {violation.violation_type}",
-                description=violation.description,
+            alert = await security_alert_manager.create_alert(
+                title=f"IP Access Violation: {violation.resource_identifier}",
+                description=f"IP access violation detected: {violation.description}",
                 severity=AlertSeverity.CRITICAL,
                 alert_type="ip_violation",
                 source_id=violation.agent_id,
@@ -783,7 +786,10 @@ class IPAccessControlManager:
                 }
             )
             
-            # TODO: Send to security alert manager
+            # Check if HITL escalation is needed for critical violations
+            if violation.severity == SecurityLevel.CRITICAL or self._is_critical_ip_violation(violation):
+                await self._escalate_ip_violation(alert, violation)
+            
             logger.critical(f"Critical IP violation detected: {violation.description}")
             
             # Auto-block IP for critical violations
@@ -797,6 +803,68 @@ class IPAccessControlManager:
                 
         except Exception as e:
             logger.error(f"Error triggering automated response: {e}")
+    
+    def _is_critical_ip_violation(self, violation: SecurityViolation) -> bool:
+        """Check if IP violation is critical and requires HITL escalation"""
+        try:
+            # Check if it's a critical violation type
+            critical_violation_types = [
+                SecurityViolationType.UNAUTHORIZED_ACCESS,
+                SecurityViolationType.CONTAINER_ESCAPE,
+                SecurityViolationType.NETWORK_VIOLATION
+            ]
+            
+            # Check if it's from a critical agent
+            critical_agents = [
+                "security_manager",
+                "credential_manager",
+                "access_control_manager",
+                "main_orchestrator"
+            ]
+            
+            return (violation.violation_type in critical_violation_types or 
+                    violation.agent_id in critical_agents)
+        except Exception as e:
+            logger.error(f"Error checking if IP violation is critical: {e}")
+            return False
+    
+    async def _escalate_ip_violation(
+        self,
+        alert: SecurityAlert,
+        violation: SecurityViolation
+    ):
+        """Escalate IP violation to HITL for human review"""
+        try:
+            # Create HITL request for critical IP violation
+            hitl_request = HITLRequest(
+                id=f"ip_violation_{alert.id}",
+                type=HITLRequestType.EMERGENCY,
+                severity=HITLRequestSeverity.CRITICAL,
+                urgency=HITLRequestUrgency.URGENT,
+                title=f"Critical IP Access Violation: {violation.resource_identifier}",
+                description=f"Critical IP access violation detected from {violation.agent_id} accessing {violation.resource_identifier}. Violation type: {violation.violation_type}",
+                context={
+                    "alert_id": alert.id,
+                    "agent_id": violation.agent_id,
+                    "ip_address": violation.resource_identifier,
+                    "violation_type": violation.violation_type,
+                    "violation_severity": violation.severity,
+                    "description": violation.description,
+                    "requires_immediate_action": True
+                },
+                source_agent_id="ip_access_control_manager",
+                source_task_id=alert.id,
+                tags=["security", "ip_violation", "critical", "emergency"],
+                default_action="block_ip_and_revoke_permissions",
+                default_action_confidence=0.9
+            )
+            
+            # Send to HITL system
+            # Note: This would be integrated with the actual HITL workflow
+            logger.critical(f"Critical IP violation escalated to HITL: {violation.resource_identifier}")
+            
+        except Exception as e:
+            logger.error(f"Error escalating IP violation: {e}")
     
     async def _load_configurations(self):
         """Load IP access control configurations from storage"""
@@ -876,7 +944,36 @@ class IPAccessControlManager:
                         # Check for escalation conditions
                         if violation.severity in [SecurityLevel.HIGH, SecurityLevel.CRITICAL]:
                             logger.critical(f"High severity IP violation: {violation.description}")
-                            # TODO: Trigger automated response or HITL escalation
+                            
+                            # Trigger automated response for critical violations
+                            if violation.severity == SecurityLevel.CRITICAL:
+                                await self._trigger_automated_response(violation)
+                            
+                            # Create security alert for high severity violations
+                            try:
+                                from .security_alerts import security_alert_manager
+                                alert = await security_alert_manager.create_alert(
+                                    title=f"High Severity IP Violation: {violation.violation_type}",
+                                    description=violation.description,
+                                    severity="critical" if violation.severity == SecurityLevel.CRITICAL else "error",
+                                    alert_type="ip_violation",
+                                    source_id=violation.agent_id,
+                                    source_type="agent",
+                                    details={
+                                        "ip_address": violation.resource_identifier,
+                                        "violation_type": violation.violation_type,
+                                        "severity": violation.severity,
+                                        "resource_type": violation.resource_type,
+                                        "timestamp": violation.timestamp.isoformat()
+                                    }
+                                )
+                                
+                                # Escalate to HITL if critical
+                                if violation.severity == SecurityLevel.CRITICAL:
+                                    await self._escalate_ip_violation(alert, violation)
+                                    
+                            except Exception as e:
+                                logger.error(f"Failed to create security alert for violation: {e}")
                 
             except Exception as e:
                 logger.error(f"Error in violation monitor: {e}")

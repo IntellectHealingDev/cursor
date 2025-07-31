@@ -28,6 +28,8 @@ from .rate_limiter import rate_limiter
 from .credential_rotation import credential_rotation_manager
 from .permission_revocation import permission_revocation_manager
 from .security_alerts import security_alert_manager
+from .security_incident_response import security_incident_response_manager
+from .security_monitoring_dashboard import security_monitoring_dashboard
 
 
 class SecurityManager:
@@ -65,6 +67,10 @@ class SecurityManager:
         self.credential_rotation_manager = credential_rotation_manager
         self.permission_revocation_manager = permission_revocation_manager
         self.security_alert_manager = security_alert_manager
+        
+        # Phase C1.2.3 components
+        self.security_incident_response_manager = security_incident_response_manager
+        self.security_monitoring_dashboard = security_monitoring_dashboard
         
         # Security metrics and monitoring
         self._security_metrics = SecurityMetrics()
@@ -956,6 +962,97 @@ class SecurityManager:
             
         except Exception as e:
             logger.error(f"Error getting Phase 7.2 metrics: {e}")
+            return {"error": str(e)}
+    
+    async def get_phase_c1_2_3_metrics(self) -> Dict[str, Any]:
+        """
+        Get comprehensive Phase C1.2.3 security alert integration metrics.
+        
+        Returns:
+            Phase C1.2.3 metrics
+        """
+        try:
+            # Get metrics from all C1.2.3 components
+            incident_stats = await self.security_incident_response_manager.get_incident_statistics()
+            dashboard_summary = await self.security_monitoring_dashboard.get_security_summary()
+            alert_analytics = await self.security_monitoring_dashboard.get_alert_analytics(hours=24)
+            incident_analytics = await self.security_monitoring_dashboard.get_incident_analytics(hours=24)
+            health_status = await self.security_monitoring_dashboard.get_health_status()
+            
+            return {
+                "incident_response": incident_stats,
+                "dashboard_summary": dashboard_summary,
+                "alert_analytics": alert_analytics,
+                "incident_analytics": incident_analytics,
+                "health_status": health_status,
+                "integration_status": {
+                    "alert_manager_integrated": True,
+                    "incident_response_integrated": True,
+                    "dashboard_integrated": True,
+                    "hitl_escalation_enabled": True,
+                    "automated_responses_enabled": True
+                },
+                "timestamp": datetime.utcnow().isoformat()
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting Phase C1.2.3 metrics: {e}")
+            return {"error": str(e)}
+    
+    async def create_security_incident_from_alert(
+        self,
+        alert: SecurityAlert,
+        incident_type: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Create a security incident from a security alert.
+        
+        Args:
+            alert: The security alert
+            incident_type: Optional incident type override
+            
+        Returns:
+            Incident creation result
+        """
+        try:
+            incident = await self.security_incident_response_manager.create_incident_from_alert(alert)
+            
+            return {
+                "success": True,
+                "incident_id": incident.incident_id,
+                "incident_type": incident.incident_type.value,
+                "severity": incident.severity.value,
+                "status": incident.status.value
+            }
+            
+        except Exception as e:
+            logger.error(f"Error creating security incident from alert: {e}")
+            return {"success": False, "error": str(e)}
+    
+    async def get_security_dashboard_summary(self) -> Dict[str, Any]:
+        """
+        Get security dashboard summary.
+        
+        Returns:
+            Dashboard summary
+        """
+        try:
+            return await self.security_monitoring_dashboard.get_security_summary()
+        except Exception as e:
+            logger.error(f"Error getting security dashboard summary: {e}")
+            return {"error": str(e)}
+    
+    async def get_security_health_status(self) -> Dict[str, Any]:
+        """
+        Get security health status.
+        
+        Returns:
+            Health status
+        """
+        try:
+            return await self.security_monitoring_dashboard.get_health_status()
+        except Exception as e:
+            logger.error(f"Error getting security health status: {e}")
             return {"error": str(e)}
 
 

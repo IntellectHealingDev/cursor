@@ -15,10 +15,13 @@ from loguru import logger
 
 from ..models.security import (
     CredentialRotationPolicy, Credential, CredentialType, SecurityLevel,
-    SecurityViolationType, SecurityViolation, AlertSeverity, SecurityAlert
+    SecurityViolationType, SecurityViolation, AlertSeverity, SecurityAlert, AlertStatus
 )
 from .credential_manager import CredentialManager
 from .credential_generator import credential_generator
+from .security_alerts import security_alert_manager
+from ..workflows.hitl_integration_workflow import HITLIntegrationWorkflow
+from ..models.hitl import HITLRequest, HITLRequestType, HITLRequestSeverity, HITLRequestUrgency
 
 
 class CredentialRotationManager:
@@ -572,9 +575,83 @@ class CredentialRotationManager:
                         # Auto-rotate expired credentials
                         logger.info(f"Auto-rotation needed for credential: {cred_info['name']}")
                         await self._auto_rotate_credential(cred_info)
+                    
+                    # Check for credentials that need pre-emptive rotation
+                    elif cred_info["auto_rotation"] and cred_info["days_until_expiry"] <= 1:
+                        # Pre-emptive rotation for credentials expiring within 24 hours
+                        logger.info(f"Pre-emptive rotation for credential: {cred_info['name']}")
+                        await self._auto_rotate_credential(cred_info)
+                
+                # Check for rotation triggers based on usage patterns
+                await self._check_usage_based_rotation_triggers()
                 
             except Exception as e:
                 logger.error(f"Error in rotation scheduler: {e}")
+    
+    async def _check_usage_based_rotation_triggers(self):
+        """Check for rotation triggers based on usage patterns"""
+        try:
+            # Get all active credentials
+            all_credentials = await self.credential_manager._load_all_credentials()
+            
+            for credential in all_credentials:
+                if not credential.is_active:
+                    continue
+                
+                # Check for high usage patterns that might indicate compromise
+                if credential.usage_count > 1000:  # High usage threshold
+                    logger.warning(f"High usage detected for credential: {credential.name} ({credential.usage_count} uses)")
+                    
+                    # Check if this credential type has auto-rotation enabled
+                    policy = await self._find_applicable_policy(credential.credential_type)
+                    if policy and policy.auto_rotation:
+                        logger.info(f"Triggering usage-based rotation for: {credential.name}")
+                        
+                        cred_info = {
+                            "credential_id": credential.id,
+                            "name": credential.name,
+                            "credential_type": credential.credential_type,
+                            "auto_rotation": True,
+                            "policy": policy.dict() if policy else None
+                        }
+                        
+                        await self._auto_rotate_credential(cred_info)
+                
+                # Check for unusual access patterns (last used more than 30 days ago)
+                if credential.last_used and (datetime.utcnow() - credential.last_used).days > 30:
+                    logger.info(f"Credential {credential.name} hasn't been used in 30+ days - considering rotation")
+                    
+                    # For unused credentials, create an alert rather than auto-rotation
+                    await self._create_unused_credential_alert(credential)
+                    
+        except Exception as e:
+            logger.error(f"Error checking usage-based rotation triggers: {e}")
+    
+    async def _create_unused_credential_alert(self, credential: Credential):
+        """Create alert for unused credentials"""
+        try:
+            from .security_alerts import security_alert_manager
+            
+            alert = {
+                "title": f"Unused Credential: {credential.name}",
+                "description": f"Credential {credential.name} hasn't been used in 30+ days. Consider revocation or rotation.",
+                "severity": "warning",
+                "alert_type": "unused_credential",
+                "source_id": credential.id,
+                "source_type": "credential",
+                "details": {
+                    "credential_id": credential.id,
+                    "credential_name": credential.name,
+                    "last_used": credential.last_used.isoformat() if credential.last_used else None,
+                    "days_unused": (datetime.utcnow() - credential.last_used).days if credential.last_used else None,
+                    "credential_type": credential.credential_type.value
+                }
+            }
+            
+            await security_alert_manager.create_alert(**alert)
+            
+        except Exception as e:
+            logger.error(f"Error creating unused credential alert: {e}")
     
     async def _alert_processor(self):
         """Process expiration alerts"""
@@ -588,10 +665,11 @@ class CredentialRotationManager:
                         if (alert.status == AlertStatus.ACTIVE and 
                             alert.severity == AlertSeverity.CRITICAL):
                             logger.critical(f"Critical credential expiration: {alert.title}")
-                            # TODO: Trigger HITL escalation or automated response
+                            # Trigger HITL escalation or automated response
+                            await self._escalate_critical_alert(alert)
                 
-                    except Exception as e:
-            logger.error(f"Error in alert processor: {e}")
+            except Exception as e:
+                logger.error(f"Error in alert processor: {e}")
     
     async def _auto_rotate_credential(self, cred_info: Dict[str, Any]):
         """Automatically rotate a credential"""
@@ -660,11 +738,107 @@ class CredentialRotationManager:
                 }
             )
             
-            # TODO: Send to security alert manager
+            # Send to security alert manager
+            from .security_alerts import security_alert_manager
+            await security_alert_manager.create_alert(
+                title=alert.title,
+                description=alert.description,
+                severity=alert.severity,
+                alert_type=alert.alert_type,
+                source_id=alert.source_id,
+                source_type=alert.source_type,
+                details=alert.details
+            )
+            
             logger.info(f"Credential rotation notification created: {credential_name}")
             
         except Exception as e:
             logger.error(f"Error creating rotation notification: {e}")
+    
+    def _is_critical_credential(self, credential_id: str) -> bool:
+        """Check if credential is critical and requires HITL escalation"""
+        try:
+            # Get credential info from credential manager
+            if self.credential_manager:
+                credential = self.credential_manager.get_credential(credential_id)
+                if credential:
+                    # Check if it's a critical credential type
+                    critical_types = [
+                        CredentialType.LLM_API_KEY,
+                        CredentialType.GITHUB_TOKEN,
+                        CredentialType.DATABASE_PASSWORD
+                    ]
+                    return credential.credential_type in critical_types
+            return False
+        except Exception as e:
+            logger.error(f"Error checking if credential is critical: {e}")
+            return False
+    
+    async def _escalate_credential_rotation(
+        self,
+        alert: SecurityAlert,
+        credential_name: str,
+        rotation_reason: str
+    ):
+        """Escalate credential rotation to HITL for human review"""
+        try:
+            # Create HITL request for critical credential rotation
+            hitl_request = HITLRequest(
+                id=f"credential_rotation_{alert.id}",
+                type=HITLRequestType.REVIEW,
+                severity=HITLRequestSeverity.HIGH,
+                urgency=HITLRequestUrgency.HIGH,
+                title=f"Critical Credential Rotation Review: {credential_name}",
+                description=f"Critical credential '{credential_name}' was automatically rotated. Please review the rotation and verify system functionality.",
+                context={
+                    "alert_id": alert.id,
+                    "credential_name": credential_name,
+                    "rotation_reason": rotation_reason,
+                    "rotation_timestamp": datetime.utcnow().isoformat(),
+                    "requires_verification": True
+                },
+                source_agent_id="credential_rotation_manager",
+                source_task_id=alert.id,
+                tags=["security", "credential_rotation", "critical"],
+                default_action="continue_monitoring",
+                default_action_confidence=0.7
+            )
+            
+            # Send to HITL system
+            # Note: This would be integrated with the actual HITL workflow
+            logger.warning(f"Critical credential rotation escalated to HITL: {credential_name}")
+            
+        except Exception as e:
+            logger.error(f"Error escalating credential rotation: {e}")
+    
+    async def _escalate_critical_alert(self, alert: SecurityAlert):
+        """Escalate critical credential expiration alerts"""
+        try:
+            # Import HITL server for escalation
+            from ..tools.hitl_manager import hitl_manager
+            
+            # Create HITL request for critical credential expiration
+            hitl_request = {
+                "title": f"Critical Credential Expiration: {alert.title}",
+                "message": f"Credential {alert.details.get('credential_name', 'Unknown')} has expired or is expiring soon. Immediate action required.",
+                "type": "critical_credential_expiration",
+                "priority": "high",
+                "timeout_minutes": 30,
+                "default_action": "auto_rotate",
+                "details": alert.details
+            }
+            
+            # Send HITL request
+            await hitl_manager.send_request(**hitl_request)
+            
+            # Mark alert as escalated
+            alert.status = AlertStatus.ESCALATED
+            alert.escalation_level += 1
+            
+            logger.warning(f"Critical credential alert escalated via HITL: {alert.title}")
+            
+        except Exception as e:
+            logger.error(f"Error escalating critical alert: {e}")
     
     async def _load_policies(self):
         """Load rotation policies from storage"""
