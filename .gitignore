@@ -1,6 +1,5 @@
 # Project specific
 .cursor/
-orchestrator/docs/dev/files_over_600_lines.txt
 
 # General
 **/.env
