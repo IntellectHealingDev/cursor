@@ -9,6 +9,7 @@ import asyncio
 import time
 import ast
 import re
+import hashlib
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
 from enum import Enum
@@ -16,6 +17,8 @@ from pydantic import BaseModel, Field
 from loguru import logger
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import functools
 
 from mcp_agent.agents.agent import Agent
 from mcp_agent.workflows.llm.augmented_llm import AugmentedLLM, RequestParams
@@ -66,6 +69,7 @@ class MutationTestReport(BaseModel):
     recommendations: List[str] = Field(default_factory=list)
     quality_assessment: str = Field(description="excellent, good, fair, poor")
     timestamp: datetime = Field(default_factory=datetime.utcnow)
+    performance_metrics: Dict[str, Any] = Field(default_factory=dict)  # Added performance metrics
 
 
 class MutationOperator(BaseModel):
@@ -75,6 +79,15 @@ class MutationOperator(BaseModel):
     operators: List[str] = Field(default_factory=list)
     enabled: bool = True
     priority: int = Field(default=1, ge=1, le=5)
+    effectiveness_score: float = Field(default=0.5, ge=0.0, le=1.0)  # Added effectiveness tracking
+
+
+class MutationCache(BaseModel):
+    """Cache for mutation testing results"""
+    file_hash: str
+    mutations: List[Dict[str, Any]]
+    timestamp: datetime
+    execution_time: float
 
 
 class MutationTestingAgent(Agent):
@@ -101,11 +114,24 @@ class MutationTestingAgent(Agent):
         self.max_mutations_per_file = 50
         self.min_mutation_score = 0.7
         
+        # Performance optimization settings
+        self.max_parallel_executions = 4
+        self.enable_caching = True
+        self.cache_duration_hours = 24
+        self.intelligent_mutation_selection = True
+        
         # HITL integration
         self.hitl_manager = HITLManagerAgent()
         
         # Performance tracking
         self.test_history: List[MutationTestReport] = []
+        self.mutation_cache: Dict[str, MutationCache] = {}
+        self.performance_stats: Dict[str, Any] = {
+            "total_executions": 0,
+            "cache_hits": 0,
+            "average_execution_time": 0.0,
+            "parallel_execution_savings": 0.0
+        }
         
         # Load existing data
         self._load_data()
@@ -122,6 +148,7 @@ class MutationTestingAgent(Agent):
         4. Calculate mutation scores and assess test quality
         5. Generate recommendations for test improvement
         6. Escalate to human operators for low-quality test suites
+        7. Optimize performance through caching and parallel execution
         
         Key responsibilities:
         - Comprehensive mutation generation and execution
@@ -129,8 +156,9 @@ class MutationTestingAgent(Agent):
         - Quality assessment and recommendations
         - Integration with existing test frameworks
         - Performance optimization and reporting
+        - Intelligent mutation selection and caching
         
-        Always prioritize test quality and effectiveness assessment.
+        Always prioritize test quality and effectiveness assessment while maintaining optimal performance.
         """
 
     def _initialize_mutation_operators(self) -> List[MutationOperator]:
@@ -140,67 +168,77 @@ class MutationTestingAgent(Agent):
                 mutation_type=MutationType.ARITHMETIC_OPERATOR,
                 description="Replace arithmetic operators",
                 operators=["+", "-", "*", "/", "//", "%", "**"],
-                priority=1
+                priority=1,
+                effectiveness_score=0.8
             ),
             MutationOperator(
                 mutation_type=MutationType.RELATIONAL_OPERATOR,
                 description="Replace relational operators",
                 operators=["==", "!=", "<", "<=", ">", ">=", "is", "is not", "in", "not in"],
-                priority=2
+                priority=2,
+                effectiveness_score=0.9
             ),
             MutationOperator(
                 mutation_type=MutationType.LOGICAL_OPERATOR,
                 description="Replace logical operators",
                 operators=["and", "or", "not"],
-                priority=2
+                priority=2,
+                effectiveness_score=0.85
             ),
             MutationOperator(
                 mutation_type=MutationType.ASSIGNMENT_OPERATOR,
                 description="Replace assignment operators",
                 operators=["=", "+=", "-=", "*=", "/=", "//=", "%=", "**="],
-                priority=3
+                priority=3,
+                effectiveness_score=0.7
             ),
             MutationOperator(
                 mutation_type=MutationType.METHOD_CALL,
                 description="Remove or replace method calls",
                 operators=["remove", "replace"],
-                priority=4
+                priority=4,
+                effectiveness_score=0.75
             ),
             MutationOperator(
                 mutation_type=MutationType.RETURN_STATEMENT,
                 description="Modify return statements",
                 operators=["remove", "replace_value"],
-                priority=3
+                priority=3,
+                effectiveness_score=0.9
             ),
             MutationOperator(
                 mutation_type=MutationType.CONDITIONAL_STATEMENT,
                 description="Modify conditional statements",
                 operators=["invert", "remove", "replace"],
-                priority=2
+                priority=2,
+                effectiveness_score=0.95
             ),
             MutationOperator(
                 mutation_type=MutationType.LOOP_STATEMENT,
                 description="Modify loop statements",
                 operators=["invert", "remove", "replace"],
-                priority=3
+                priority=3,
+                effectiveness_score=0.8
             ),
             MutationOperator(
                 mutation_type=MutationType.VARIABLE_REPLACEMENT,
                 description="Replace variable references",
                 operators=["replace", "remove"],
-                priority=4
+                priority=4,
+                effectiveness_score=0.6
             ),
             MutationOperator(
                 mutation_type=MutationType.CONSTANT_REPLACEMENT,
                 description="Replace constant values",
                 operators=["zero", "one", "negative", "large"],
-                priority=3
+                priority=3,
+                effectiveness_score=0.7
             )
         ]
 
     async def run_mutation_testing(self, target_file: str, test_file: str) -> MutationTestReport:
         """
-        Run comprehensive mutation testing on a target file.
+        Run comprehensive mutation testing on a target file with performance optimization.
         
         Args:
             target_file: Path to the source file to mutate
@@ -213,6 +251,14 @@ class MutationTestingAgent(Agent):
         start_time = time.time()
         
         try:
+            # Check cache first
+            if self.enable_caching:
+                cached_result = await self._check_cache(target_file, test_file)
+                if cached_result:
+                    self.performance_stats["cache_hits"] += 1
+                    logger.info(f"Using cached mutation testing results for {target_file}")
+                    return cached_result
+            
             # Read and parse the target file
             source_code = await self._read_file(target_file)
             if not source_code:
@@ -224,26 +270,23 @@ class MutationTestingAgent(Agent):
             except SyntaxError as e:
                 raise ValueError(f"Syntax error in target file: {e}")
             
-            # Generate mutations
+            # Generate mutations with intelligent selection
             mutations = await self._generate_mutations(source_code, ast_tree)
+            
+            # Apply intelligent mutation selection
+            if self.intelligent_mutation_selection:
+                mutations = await self._select_intelligent_mutations(mutations)
             
             # Limit mutations if too many
             if len(mutations) > self.max_mutations_per_file:
                 mutations = mutations[:self.max_mutations_per_file]
                 logger.info(f"Limited mutations to {self.max_mutations_per_file} for {target_file}")
             
-            # Execute mutations
-            mutation_results = []
-            killed_count = 0
-            
-            for mutation in mutations:
-                result = await self._execute_mutation(mutation, test_file)
-                mutation_results.append(result)
-                
-                if result.killed:
-                    killed_count += 1
+            # Execute mutations in parallel
+            mutation_results = await self._execute_mutations_parallel(mutations, test_file)
             
             # Calculate mutation score
+            killed_count = sum(1 for result in mutation_results if result.killed)
             mutation_score = killed_count / len(mutations) if mutations else 0.0
             
             # Generate recommendations
@@ -252,8 +295,13 @@ class MutationTestingAgent(Agent):
             # Assess quality
             quality_assessment = self._assess_quality(mutation_score)
             
-            # Create report
+            # Calculate performance metrics
             execution_time = time.time() - start_time
+            performance_metrics = self._calculate_performance_metrics(
+                execution_time, len(mutations), mutation_results
+            )
+            
+            # Create report
             report = MutationTestReport(
                 test_id=test_id,
                 target_file=target_file,
@@ -264,17 +312,27 @@ class MutationTestingAgent(Agent):
                 execution_time=execution_time,
                 mutations=mutation_results,
                 recommendations=recommendations,
-                quality_assessment=quality_assessment
+                quality_assessment=quality_assessment,
+                performance_metrics=performance_metrics
             )
             
-            # Store report
+            # Store report and cache
             self.test_history.append(report)
+            if self.enable_caching:
+                await self._cache_results(target_file, test_file, mutations, execution_time)
+            
+            # Update performance stats
+            self.performance_stats["total_executions"] += 1
+            self.performance_stats["average_execution_time"] = (
+                (self.performance_stats["average_execution_time"] * (self.performance_stats["total_executions"] - 1) + execution_time) /
+                self.performance_stats["total_executions"]
+            )
             
             # Escalate to HITL if mutation score is low
             if mutation_score < self.min_mutation_score:
                 await self._escalate_low_score(report)
             
-            logger.info(f"Mutation testing completed for {target_file}: score={mutation_score:.2f}")
+            logger.info(f"Mutation testing completed for {target_file}: score={mutation_score:.2f}, time={execution_time:.2f}s")
             return report
             
         except Exception as e:
@@ -287,6 +345,258 @@ class MutationTestingAgent(Agent):
                 quality_assessment="error",
                 recommendations=[f"Mutation testing failed: {str(e)}"]
             )
+
+    async def _check_cache(self, target_file: str, test_file: str) -> Optional[MutationTestReport]:
+        """Check if results are available in cache."""
+        try:
+            # Create cache key from file hashes
+            target_hash = await self._get_file_hash(target_file)
+            test_hash = await self._get_file_hash(test_file)
+            cache_key = f"{target_hash}_{test_hash}"
+            
+            if cache_key in self.mutation_cache:
+                cache_entry = self.mutation_cache[cache_key]
+                
+                # Check if cache is still valid
+                cache_age = (datetime.utcnow() - cache_entry.timestamp).total_seconds() / 3600
+                if cache_age < self.cache_duration_hours:
+                    # Return cached results
+                    return MutationTestReport(
+                        test_id=f"cached_{cache_key}",
+                        target_file=target_file,
+                        total_mutations=len(cache_entry.mutations),
+                        killed_mutations=sum(1 for m in cache_entry.mutations if m.get('killed', False)),
+                        survived_mutations=sum(1 for m in cache_entry.mutations if not m.get('killed', False)),
+                        mutation_score=sum(1 for m in cache_entry.mutations if m.get('killed', False)) / len(cache_entry.mutations) if cache_entry.mutations else 0.0,
+                        execution_time=cache_entry.execution_time,
+                        mutations=[MutationResult(**m) for m in cache_entry.mutations],
+                        quality_assessment=self._assess_quality(sum(1 for m in cache_entry.mutations if m.get('killed', False)) / len(cache_entry.mutations) if cache_entry.mutations else 0.0),
+                        performance_metrics={"cached": True, "cache_age_hours": cache_age}
+                    )
+            
+            return None
+            
+        except Exception as e:
+            logger.warning(f"Cache check failed: {e}")
+            return None
+
+    async def _get_file_hash(self, file_path: str) -> str:
+        """Get SHA256 hash of file content."""
+        try:
+            with open(file_path, 'rb') as f:
+                content = f.read()
+                return hashlib.sha256(content).hexdigest()
+        except Exception:
+            return "unknown"
+
+    async def _cache_results(self, target_file: str, test_file: str, mutations: List[Dict[str, Any]], execution_time: float) -> None:
+        """Cache mutation testing results."""
+        try:
+            target_hash = await self._get_file_hash(target_file)
+            test_hash = await self._get_file_hash(test_file)
+            cache_key = f"{target_hash}_{test_hash}"
+            
+            cache_entry = MutationCache(
+                file_hash=cache_key,
+                mutations=[mutation.dict() if hasattr(mutation, 'dict') else mutation for mutation in mutations],
+                timestamp=datetime.utcnow(),
+                execution_time=execution_time
+            )
+            
+            self.mutation_cache[cache_key] = cache_entry
+            
+            # Limit cache size
+            if len(self.mutation_cache) > 100:
+                # Remove oldest entries
+                oldest_key = min(self.mutation_cache.keys(), 
+                               key=lambda k: self.mutation_cache[k].timestamp)
+                del self.mutation_cache[oldest_key]
+                
+        except Exception as e:
+            logger.warning(f"Failed to cache results: {e}")
+
+    async def _select_intelligent_mutations(self, mutations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Select mutations intelligently based on effectiveness and priority."""
+        if not mutations:
+            return mutations
+        
+        # Score mutations based on operator effectiveness and historical data
+        scored_mutations = []
+        for mutation in mutations:
+            score = 0.0
+            
+            # Base score from operator effectiveness
+            operator = next((op for op in self.mutation_operators 
+                           if op.mutation_type == mutation['mutation_type']), None)
+            if operator:
+                score += operator.effectiveness_score * 0.6
+                score += (6 - operator.priority) * 0.1  # Higher priority = higher score
+            
+            # Historical effectiveness (if available)
+            historical_kill_rate = self._get_historical_kill_rate(mutation['mutation_type'])
+            score += historical_kill_rate * 0.3
+            
+            scored_mutations.append((score, mutation))
+        
+        # Sort by score and select top mutations
+        scored_mutations.sort(key=lambda x: x[0], reverse=True)
+        
+        # Select top 70% of mutations or at least 10
+        selection_count = max(10, int(len(scored_mutations) * 0.7))
+        selected_mutations = [mutation for score, mutation in scored_mutations[:selection_count]]
+        
+        logger.info(f"Intelligent selection: {len(mutations)} -> {len(selected_mutations)} mutations")
+        return selected_mutations
+
+    def _get_historical_kill_rate(self, mutation_type: MutationType) -> float:
+        """Get historical kill rate for a mutation type."""
+        total_mutations = 0
+        killed_mutations = 0
+        
+        for report in self.test_history[-50:]:  # Last 50 reports
+            for mutation in report.mutations:
+                if mutation.mutation_type == mutation_type:
+                    total_mutations += 1
+                    if mutation.killed:
+                        killed_mutations += 1
+        
+        return killed_mutations / total_mutations if total_mutations > 0 else 0.5
+
+    async def _execute_mutations_parallel(self, mutations: List[Dict[str, Any]], test_file: str) -> List[MutationResult]:
+        """Execute mutations in parallel for better performance."""
+        if not mutations:
+            return []
+        
+        # Use ThreadPoolExecutor for parallel execution
+        with ThreadPoolExecutor(max_workers=self.max_parallel_executions) as executor:
+            # Create tasks for parallel execution
+            loop = asyncio.get_event_loop()
+            tasks = [
+                loop.run_in_executor(executor, self._execute_mutation_sync, mutation, test_file)
+                for mutation in mutations
+            ]
+            
+            # Wait for all tasks to complete
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            
+            # Filter out exceptions and convert to MutationResult
+            mutation_results = []
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.error(f"Mutation execution failed: {result}")
+                    # Create error result
+                    mutation_results.append(MutationResult(
+                        mutation_id="error",
+                        mutation_type=MutationType.ARITHMETIC_OPERATOR,
+                        original_code="",
+                        mutated_code="",
+                        line_number=0,
+                        column_number=0,
+                        test_result="error",
+                        killed=False,
+                        execution_time=0.0,
+                        error_message=str(result)
+                    ))
+                else:
+                    mutation_results.append(result)
+        
+        return mutation_results
+
+    def _execute_mutation_sync(self, mutation: Dict[str, Any], test_file: str) -> MutationResult:
+        """Synchronous version of mutation execution for ThreadPoolExecutor."""
+        start_time = time.time()
+        
+        try:
+            # Create temporary mutated file
+            temp_file = f"temp_mutated_{mutation['mutation_id']}.py"
+            
+            # Write mutated code to temporary file
+            with open(temp_file, 'w') as f:
+                f.write(mutation['mutated_code'])
+            
+            # Run tests against mutated code
+            test_result = self._run_tests_sync(test_file, temp_file)
+            
+            # Clean up temporary file
+            try:
+                os.remove(temp_file)
+            except:
+                pass
+            
+            execution_time = time.time() - start_time
+            
+            # Determine if mutation was killed
+            killed = test_result in ['failed', 'error']
+            
+            return MutationResult(
+                mutation_id=mutation['mutation_id'],
+                mutation_type=mutation['mutation_type'],
+                original_code=mutation['original_code'],
+                mutated_code=mutation['mutated_code'],
+                line_number=mutation['line_number'],
+                column_number=mutation['column_number'],
+                test_result=test_result,
+                killed=killed,
+                execution_time=execution_time
+            )
+            
+        except Exception as e:
+            execution_time = time.time() - start_time
+            return MutationResult(
+                mutation_id=mutation['mutation_id'],
+                mutation_type=mutation['mutation_type'],
+                original_code=mutation['original_code'],
+                mutated_code=mutation['mutated_code'],
+                line_number=mutation['line_number'],
+                column_number=mutation['column_number'],
+                test_result='error',
+                killed=False,
+                execution_time=execution_time,
+                error_message=str(e)
+            )
+
+    def _run_tests_sync(self, test_file: str, target_file: str) -> str:
+        """Synchronous version of test execution."""
+        try:
+            import subprocess
+            import signal
+            
+            # Run pytest with timeout
+            process = subprocess.Popen(
+                ['python', '-m', 'pytest', test_file, '-v'],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
+            )
+            
+            try:
+                stdout, stderr = process.communicate(timeout=self.test_timeout_seconds)
+                
+                if process.returncode == 0:
+                    return 'passed'
+                else:
+                    return 'failed'
+                    
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return 'timeout'
+                
+        except Exception as e:
+            logger.error(f"Test execution failed: {e}")
+            return 'error'
+
+    def _calculate_performance_metrics(self, execution_time: float, mutation_count: int, results: List[MutationResult]) -> Dict[str, Any]:
+        """Calculate performance metrics for the mutation testing run."""
+        total_test_time = sum(result.execution_time for result in results)
+        parallel_savings = total_test_time - execution_time
+        
+        return {
+            "total_mutations": mutation_count,
+            "execution_time_seconds": execution_time,
+            "average_mutation_time": total_test_time / mutation_count if mutation_count > 0 else 0.0,
+            "parallel_savings_seconds": parallel_savings,
+            "parallel_efficiency": (parallel_savings / total_test_time * 100) if total_test_time > 0 else 0.0,
+            "mutations_per_second": mutation_count / execution_time if execution_time > 0 else 0.0
+        }
 
     async def _read_file(self, file_path: str) -> Optional[str]:
         """Read file content."""
@@ -539,85 +849,6 @@ class MutationTestingAgent(Agent):
             })
         
         return mutations
-
-    async def _execute_mutation(self, mutation: Dict[str, Any], test_file: str) -> MutationResult:
-        """Execute a single mutation and run tests."""
-        start_time = time.time()
-        
-        try:
-            # Create temporary mutated file
-            temp_file = f"temp_mutated_{mutation['mutation_id']}.py"
-            
-            # Write mutated code to temporary file
-            with open(temp_file, 'w') as f:
-                f.write(mutation['mutated_code'])
-            
-            # Run tests against mutated code
-            test_result = await self._run_tests(test_file, temp_file)
-            
-            # Clean up temporary file
-            try:
-                os.remove(temp_file)
-            except:
-                pass
-            
-            execution_time = time.time() - start_time
-            
-            # Determine if mutation was killed
-            killed = test_result in ['failed', 'error']
-            
-            return MutationResult(
-                mutation_id=mutation['mutation_id'],
-                mutation_type=mutation['mutation_type'],
-                original_code=mutation['original_code'],
-                mutated_code=mutation['mutated_code'],
-                line_number=mutation['line_number'],
-                column_number=mutation['column_number'],
-                test_result=test_result,
-                killed=killed,
-                execution_time=execution_time
-            )
-            
-        except Exception as e:
-            execution_time = time.time() - start_time
-            return MutationResult(
-                mutation_id=mutation['mutation_id'],
-                mutation_type=mutation['mutation_type'],
-                original_code=mutation['original_code'],
-                mutated_code=mutation['mutated_code'],
-                line_number=mutation['line_number'],
-                column_number=mutation['column_number'],
-                test_result='error',
-                killed=False,
-                execution_time=execution_time,
-                error_message=str(e)
-            )
-
-    async def _run_tests(self, test_file: str, target_file: str) -> str:
-        """Run tests against the target file."""
-        try:
-            # Simple test execution - in practice, this would integrate with pytest or unittest
-            process = await asyncio.create_subprocess_exec(
-                'python', '-m', 'pytest', test_file, '-v',
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            
-            try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=self.test_timeout_seconds)
-                
-                if process.returncode == 0:
-                    return 'passed'
-                else:
-                    return 'failed'
-                    
-            except asyncio.TimeoutError:
-                process.kill()
-                return 'timeout'
-                
-        except Exception as e:
-            logger.error(f"Test execution failed: {e}")
-            return 'error'
 
     async def _generate_recommendations(self, mutation_score: float, mutations: List[MutationResult]) -> List[str]:
         """Generate recommendations based on mutation testing results."""

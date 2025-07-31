@@ -9,6 +9,7 @@ from typing import Dict, List, Optional
 from mcp_agent.agents.agent import Agent
 from mcp_agent.workflows.llm.augmented_llm_anthropic import AnthropicAugmentedLLM
 from pydantic import BaseModel
+from ..agents.mutation_testing_agent import MutationTestingAgent, MutationTestReport
 
 class TestQualityMetrics(BaseModel):
     """Metrics for test quality evaluation."""
@@ -19,6 +20,7 @@ class TestQualityMetrics(BaseModel):
     maintainability_score: float
     edge_cases_coverage: float
     error_handling_coverage: float
+    mutation_score: float = 0.0  # Added mutation score
 
 class TestQualityReport(BaseModel):
     """Comprehensive test quality report."""
@@ -27,6 +29,7 @@ class TestQualityReport(BaseModel):
     recommendations: List[str]
     is_sufficient: bool
     requires_human_review: bool
+    mutation_test_report: Optional[MutationTestReport] = None  # Added mutation test report
 
 class TestQualityCriticAgent(Agent):
     """Agent responsible for evaluating test quality."""
@@ -36,12 +39,16 @@ class TestQualityCriticAgent(Agent):
             name=name,
             instruction="""You are a Test Quality Critic Agent responsible for rigorously evaluating
             the quality, completeness, and effectiveness of test cases. You analyze test coverage,
-            readability, maintainability, and identify potential gaps in testing.""",
+            readability, maintainability, and identify potential gaps in testing. You also integrate
+            with mutation testing to assess test effectiveness.""",
             server_names=["zen", "dockashell"],  # Required MCP servers
             llm_factory=AnthropicAugmentedLLM
         )
         self.coverage_threshold = 0.80  # 80% minimum coverage requirement
         self.mutation_score_threshold = 0.70  # 70% minimum mutation score
+        
+        # Initialize mutation testing agent
+        self.mutation_agent = MutationTestingAgent()
 
     async def evaluate_test_quality(
         self,
@@ -50,7 +57,7 @@ class TestQualityCriticAgent(Agent):
         task_context: Dict[str, str]
     ) -> TestQualityReport:
         """
-        Evaluate the quality of test cases using multiple criteria.
+        Evaluate the quality of test cases using multiple criteria including mutation testing.
         
         Args:
             test_code: The test code to evaluate
@@ -80,6 +87,9 @@ class TestQualityCriticAgent(Agent):
         # Check for edge cases and error handling
         edge_case_result = await self._analyze_edge_cases(test_code, target_code)
 
+        # Run mutation testing for test effectiveness evaluation
+        mutation_result = await self._run_mutation_testing(test_code, target_code, task_context)
+
         # Compile metrics
         metrics = TestQualityMetrics(
             code_coverage=coverage_result["line_coverage"],
@@ -88,17 +98,19 @@ class TestQualityCriticAgent(Agent):
             readability_score=maintainability_result["readability"],
             maintainability_score=maintainability_result["maintainability"],
             edge_cases_coverage=edge_case_result["coverage"],
-            error_handling_coverage=edge_case_result["error_handling"]
+            error_handling_coverage=edge_case_result["error_handling"],
+            mutation_score=mutation_result.mutation_score if mutation_result else 0.0
         )
 
-        # Determine if quality is sufficient
+        # Determine if quality is sufficient (now includes mutation score)
         is_sufficient = (
             metrics.code_coverage >= self.coverage_threshold and
             metrics.branch_coverage >= self.coverage_threshold and
             metrics.function_coverage >= self.coverage_threshold and
             metrics.readability_score >= 0.7 and
             metrics.maintainability_score >= 0.7 and
-            metrics.edge_cases_coverage >= 0.7
+            metrics.edge_cases_coverage >= 0.7 and
+            metrics.mutation_score >= self.mutation_score_threshold  # Added mutation score check
         )
 
         # Compile issues and recommendations
@@ -109,17 +121,24 @@ class TestQualityCriticAgent(Agent):
             issues.append(f"Insufficient code coverage: {metrics.code_coverage:.2%}")
             recommendations.append("Add tests to improve code coverage")
 
+        if metrics.mutation_score < self.mutation_score_threshold:
+            issues.append(f"Low mutation score: {metrics.mutation_score:.2%}")
+            recommendations.append("Improve test effectiveness to detect more mutations")
+            if mutation_result and mutation_result.recommendations:
+                recommendations.extend(mutation_result.recommendations)
+
         if metrics.readability_score < 0.7:
             issues.append("Test code readability needs improvement")
             recommendations.append("Improve test naming and documentation")
 
-        # Determine if human review is needed
+        # Determine if human review is needed (enhanced with mutation testing)
         requires_human_review = (
             len(issues) > 3 or  # Too many issues
             any(metric < 0.5 for metric in [  # Critically low metrics
                 metrics.code_coverage,
                 metrics.branch_coverage,
-                metrics.function_coverage
+                metrics.function_coverage,
+                metrics.mutation_score  # Added mutation score
             ])
         )
 
@@ -128,8 +147,59 @@ class TestQualityCriticAgent(Agent):
             issues=issues,
             recommendations=recommendations,
             is_sufficient=is_sufficient,
-            requires_human_review=requires_human_review
+            requires_human_review=requires_human_review,
+            mutation_test_report=mutation_result
         )
+
+    async def _run_mutation_testing(
+        self,
+        test_code: str,
+        target_code: str,
+        task_context: Dict[str, str]
+    ) -> Optional[MutationTestReport]:
+        """
+        Run mutation testing to evaluate test effectiveness.
+        
+        Args:
+            test_code: The test code to evaluate
+            target_code: The code being tested
+            task_context: Additional context about the task
+            
+        Returns:
+            MutationTestReport if successful, None otherwise
+        """
+        try:
+            # Create temporary files for mutation testing
+            temp_target_file = f"temp_target_{task_context.get('task_id', 'unknown')}.py"
+            temp_test_file = f"temp_test_{task_context.get('task_id', 'unknown')}.py"
+            
+            # Write code to temporary files
+            with open(temp_target_file, 'w') as f:
+                f.write(target_code)
+            
+            with open(temp_test_file, 'w') as f:
+                f.write(test_code)
+            
+            # Run mutation testing
+            mutation_report = await self.mutation_agent.run_mutation_testing(
+                target_file=temp_target_file,
+                test_file=temp_test_file
+            )
+            
+            # Clean up temporary files
+            import os
+            try:
+                os.remove(temp_target_file)
+                os.remove(temp_test_file)
+            except:
+                pass
+            
+            return mutation_report
+            
+        except Exception as e:
+            # Log error but don't fail the entire evaluation
+            print(f"Mutation testing failed: {e}")
+            return None
 
     async def _analyze_coverage(
         self,
@@ -231,3 +301,57 @@ class TestQualityCriticAgent(Agent):
             "branch_coverage": 0.80,
             "function_coverage": 0.90
         }
+
+    async def get_comprehensive_quality_report(
+        self,
+        test_code: str,
+        target_code: str,
+        task_context: Dict[str, str]
+    ) -> Dict[str, any]:
+        """
+        Get a comprehensive quality report including mutation testing results.
+        
+        Args:
+            test_code: The test code to evaluate
+            target_code: The code being tested
+            task_context: Additional context about the task
+            
+        Returns:
+            Comprehensive quality report with all metrics and recommendations
+        """
+        # Get basic quality report
+        quality_report = await self.evaluate_test_quality(test_code, target_code, task_context)
+        
+        # Get mutation testing statistics
+        mutation_stats = await self.mutation_agent.get_mutation_statistics()
+        
+        # Compile comprehensive report
+        comprehensive_report = {
+            "quality_report": quality_report.dict(),
+            "mutation_statistics": mutation_stats,
+            "overall_assessment": {
+                "is_sufficient": quality_report.is_sufficient,
+                "requires_human_review": quality_report.requires_human_review,
+                "critical_issues": len([issue for issue in quality_report.issues if "critical" in issue.lower()]),
+                "total_issues": len(quality_report.issues),
+                "total_recommendations": len(quality_report.recommendations)
+            },
+            "metrics_summary": {
+                "coverage_metrics": {
+                    "code_coverage": quality_report.metrics.code_coverage,
+                    "branch_coverage": quality_report.metrics.branch_coverage,
+                    "function_coverage": quality_report.metrics.function_coverage
+                },
+                "quality_metrics": {
+                    "readability": quality_report.metrics.readability_score,
+                    "maintainability": quality_report.metrics.maintainability_score,
+                    "edge_cases": quality_report.metrics.edge_cases_coverage,
+                    "error_handling": quality_report.metrics.error_handling_coverage
+                },
+                "effectiveness_metrics": {
+                    "mutation_score": quality_report.metrics.mutation_score
+                }
+            }
+        }
+        
+        return comprehensive_report

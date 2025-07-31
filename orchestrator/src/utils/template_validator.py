@@ -7,9 +7,12 @@ metadata validation, and usage verification.
 
 import re
 import json
+import ast
+import hashlib
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Set
 from dataclasses import dataclass
+from datetime import datetime
 
 from jinja2 import Environment, Template, TemplateError, TemplateSyntaxError
 from pydantic import BaseModel, Field, validator
@@ -37,6 +40,7 @@ class ValidationResult(BaseModel):
     line_number: Optional[int] = Field(None, description="Line number if applicable")
     column_number: Optional[int] = Field(None, description="Column number if applicable")
     context: Dict[str, Any] = Field(default_factory=dict, description="Additional context")
+    suggestion: Optional[str] = Field(None, description="Suggested fix")
 
 
 class TemplateValidator:
@@ -55,6 +59,8 @@ class TemplateValidator:
         """
         self.template_engine = template_engine
         self.validation_rules = self._load_validation_rules()
+        self.security_patterns = self._load_security_patterns()
+        self.performance_patterns = self._load_performance_patterns()
         
         # Create a minimal Jinja2 environment for validation
         self.jinja_env = Environment(
@@ -62,17 +68,28 @@ class TemplateValidator:
             trim_blocks=True,
             lstrip_blocks=True
         )
+        
+        # Cache for validation results
+        self._validation_cache: Dict[str, Tuple[datetime, List[ValidationResult]]] = {}
+        self._cache_ttl = 300  # 5 minutes
     
-    def validate_template(self, template_name: str) -> TemplateValidationResult:
+    def validate_template(self, template_name: str, force_refresh: bool = False) -> TemplateValidationResult:
         """
         Perform comprehensive validation of a template.
         
         Args:
             template_name: Name of the template to validate
+            force_refresh: Force refresh of cached validation results
             
         Returns:
             TemplateValidationResult with validation status
         """
+        # Check cache first
+        if not force_refresh and template_name in self._validation_cache:
+            cache_time, cached_results = self._validation_cache[template_name]
+            if (datetime.now() - cache_time).seconds < self._cache_ttl:
+                return self._build_validation_result(cached_results)
+        
         errors = []
         warnings = []
         metadata = None
@@ -84,6 +101,9 @@ class TemplateValidator:
             
             # Perform all validation checks
             validation_results = self._perform_validation_checks(template_name, template, metadata)
+            
+            # Cache results
+            self._validation_cache[template_name] = (datetime.now(), validation_results)
             
             # Categorize results
             for result in validation_results:
@@ -156,6 +176,12 @@ class TemplateValidator:
         # Performance validation
         results.extend(self._validate_performance(template_name, template))
         
+        # Code quality validation
+        results.extend(self._validate_code_quality(template_name, template))
+        
+        # Template structure validation
+        results.extend(self._validate_template_structure(template_name, template))
+        
         return results
     
     def _validate_syntax(self, template_name: str, template: Template) -> List[ValidationResult]:
@@ -173,7 +199,8 @@ class TemplateValidator:
                 severity="error",
                 message=f"Syntax error: {e.message}",
                 line_number=e.lineno,
-                column_number=getattr(e, 'lineno', None)
+                column_number=getattr(e, 'lineno', None),
+                suggestion="Check Jinja2 syntax and ensure all blocks are properly closed"
             ))
             
         except Exception as e:
@@ -181,7 +208,8 @@ class TemplateValidator:
                 rule_name="syntax_check",
                 rule_type="syntax",
                 severity="error",
-                message=f"Template syntax error: {e}"
+                message=f"Template syntax error: {e}",
+                suggestion="Review template structure and variable usage"
             ))
         
         return results
@@ -191,40 +219,51 @@ class TemplateValidator:
         results = []
         template_source = template.source
         
-        # Check for potentially dangerous patterns
-        dangerous_patterns = [
-            (r'{{\s*.*\.__class__.*}}', 'class_access', 'Access to __class__ attribute'),
-            (r'{{\s*.*\.__dict__.*}}', 'dict_access', 'Access to __dict__ attribute'),
-            (r'{{\s*.*\.__globals__.*}}', 'globals_access', 'Access to __globals__ attribute'),
-            (r'{{\s*.*\.__builtins__.*}}', 'builtins_access', 'Access to __builtins__ attribute'),
-            (r'{{\s*.*\.__import__.*}}', 'import_access', 'Access to __import__ function'),
-            (r'{{\s*.*\.eval\(.*}}', 'eval_usage', 'Usage of eval function'),
-            (r'{{\s*.*\.exec\(.*}}', 'exec_usage', 'Usage of exec function'),
-        ]
-        
-        for pattern, rule_name, message in dangerous_patterns:
-            if re.search(pattern, template_source, re.IGNORECASE):
+        # Check for dangerous patterns
+        for pattern, rule_name, message, severity in self.security_patterns:
+            matches = re.finditer(pattern, template_source, re.IGNORECASE | re.MULTILINE)
+            for match in matches:
+                line_number = template_source[:match.start()].count('\n') + 1
                 results.append(ValidationResult(
                     rule_name=rule_name,
                     rule_type="security",
-                    severity="error",
-                    message=f"Security issue: {message}"
+                    severity=severity,
+                    message=f"Security issue: {message}",
+                    line_number=line_number,
+                    suggestion="Review and remove potentially dangerous code patterns"
                 ))
         
-        # Check for file system access
-        file_patterns = [
-            (r'{{\s*.*\.open\(.*}}', 'file_access', 'File system access detected'),
-            (r'{{\s*.*\.read\(.*}}', 'file_read', 'File read operation detected'),
-            (r'{{\s*.*\.write\(.*}}', 'file_write', 'File write operation detected'),
+        # Check for SQL injection patterns
+        sql_patterns = [
+            (r'{{\s*.*\.execute\(.*}}', 'sql_execution', 'Direct SQL execution detected'),
+            (r'{{\s*.*\.raw\(.*}}', 'raw_sql', 'Raw SQL query detected'),
+            (r'{{\s*.*\.query\(.*}}', 'sql_query', 'SQL query construction detected'),
         ]
         
-        for pattern, rule_name, message in file_patterns:
+        for pattern, rule_name, message in sql_patterns:
             if re.search(pattern, template_source, re.IGNORECASE):
                 results.append(ValidationResult(
                     rule_name=rule_name,
                     rule_type="security",
                     severity="warning",
-                    message=f"Security warning: {message}"
+                    message=f"Security warning: {message}",
+                    suggestion="Use parameterized queries to prevent SQL injection"
+                ))
+        
+        # Check for XSS vulnerabilities
+        xss_patterns = [
+            (r'{{\s*.*\|safe\s*}}', 'xss_safe_filter', 'Unsafe content rendering'),
+            (r'<script[^>]*>{{.*}}</script>', 'xss_script_injection', 'Script injection detected'),
+        ]
+        
+        for pattern, rule_name, message in xss_patterns:
+            if re.search(pattern, template_source, re.IGNORECASE):
+                results.append(ValidationResult(
+                    rule_name=rule_name,
+                    rule_type="security",
+                    severity="error",
+                    message=f"XSS vulnerability: {message}",
+                    suggestion="Sanitize user input and avoid rendering raw HTML"
                 ))
         
         return results
@@ -233,9 +272,9 @@ class TemplateValidator:
         """Validate template for best practices."""
         results = []
         template_source = template.source
+        lines = template_source.split('\n')
         
         # Check for long lines
-        lines = template_source.split('\n')
         for i, line in enumerate(lines, 1):
             if len(line) > 120:
                 results.append(ValidationResult(
@@ -243,7 +282,8 @@ class TemplateValidator:
                     rule_type="style",
                     severity="warning",
                     message=f"Line {i} is too long ({len(line)} characters)",
-                    line_number=i
+                    line_number=i,
+                    suggestion="Break long lines for better readability"
                 ))
         
         # Check for proper indentation
@@ -256,7 +296,8 @@ class TemplateValidator:
                         rule_type="style",
                         severity="warning",
                         message=f"Line {i} should be properly indented",
-                        line_number=i
+                        line_number=i,
+                        suggestion="Use consistent indentation (4 spaces recommended)"
                     ))
         
         # Check for unused variables
@@ -269,8 +310,25 @@ class TemplateValidator:
                 rule_name="unused_variable",
                 rule_type="style",
                 severity="warning",
-                message=f"Unused variable declared: {var}"
+                message=f"Unused variable declared: {var}",
+                suggestion="Remove unused variable declarations"
             ))
+        
+        # Check for hardcoded values
+        hardcoded_patterns = [
+            (r'{{\s*["\'](?:password|secret|key|token)["\']\s*}}', 'hardcoded_secrets', 'Hardcoded secret detected'),
+            (r'{{\s*\d{4,}\s*}}', 'hardcoded_numbers', 'Large hardcoded number detected'),
+        ]
+        
+        for pattern, rule_name, message in hardcoded_patterns:
+            if re.search(pattern, template_source, re.IGNORECASE):
+                results.append(ValidationResult(
+                    rule_name=rule_name,
+                    rule_type="style",
+                    severity="warning",
+                    message=f"Best practice issue: {message}",
+                    suggestion="Use variables or configuration for dynamic values"
+                ))
         
         return results
     
@@ -286,7 +344,8 @@ class TemplateValidator:
                     rule_name="required_metadata",
                     rule_type="metadata",
                     severity="error",
-                    message=f"Missing required metadata field: {field}"
+                    message=f"Missing required metadata field: {field}",
+                    suggestion=f"Add the required {field} field to metadata"
                 ))
         
         # Validate complexity
@@ -295,7 +354,8 @@ class TemplateValidator:
                 rule_name="complexity_validation",
                 rule_type="metadata",
                 severity="error",
-                message=f"Invalid complexity value: {metadata.complexity}"
+                message=f"Invalid complexity value: {metadata.complexity}",
+                suggestion="Use one of: low, medium, high"
             ))
         
         # Check for reasonable description length
@@ -304,7 +364,8 @@ class TemplateValidator:
                 rule_name="description_length",
                 rule_type="metadata",
                 severity="warning",
-                message="Description is too short"
+                message="Description is too short",
+                suggestion="Provide a more detailed description"
             ))
         
         # Validate tags
@@ -313,7 +374,18 @@ class TemplateValidator:
                 rule_name="tags_validation",
                 rule_type="metadata",
                 severity="warning",
-                message="No tags specified"
+                message="No tags specified",
+                suggestion="Add relevant tags for better categorization"
+            ))
+        
+        # Check version format
+        if not re.match(r'^\d+\.\d+\.\d+$', metadata.version):
+            results.append(ValidationResult(
+                rule_name="version_format",
+                rule_type="metadata",
+                severity="warning",
+                message=f"Version format should be semantic (e.g., 1.0.0): {metadata.version}",
+                suggestion="Use semantic versioning format (major.minor.patch)"
             ))
         
         return results
@@ -336,7 +408,8 @@ class TemplateValidator:
                     rule_name="missing_required_variable",
                     rule_type="variables",
                     severity="error",
-                    message=f"Missing required variable: {var}"
+                    message=f"Missing required variable: {var}",
+                    suggestion=f"Add {{{{ {var} }}}} to the template"
                 ))
             
             # Check variable types if specified
@@ -355,7 +428,19 @@ class TemplateValidator:
                     rule_name="undefined_variable",
                     rule_type="variables",
                     severity="warning",
-                    message=f"Variable used but not declared as required: {var}"
+                    message=f"Variable used but not declared as required: {var}",
+                    suggestion=f"Add {var} to the required_variables list in metadata"
+                ))
+        
+        # Check for variable naming conventions
+        for var in template_vars:
+            if not re.match(r'^[a-z_][a-z0-9_]*$', var):
+                results.append(ValidationResult(
+                    rule_name="variable_naming",
+                    rule_type="variables",
+                    severity="warning",
+                    message=f"Variable name should follow snake_case: {var}",
+                    suggestion="Use snake_case naming convention for variables"
                 ))
         
         return results
@@ -377,7 +462,8 @@ class TemplateValidator:
                         rule_type="performance",
                         severity="warning",
                         message=f"Deeply nested loop detected at line {i}",
-                        line_number=i
+                        line_number=i,
+                        suggestion="Consider refactoring to reduce loop nesting"
                     ))
             elif '{% endfor' in line:
                 loop_depth = max(0, loop_depth - 1)
@@ -388,30 +474,144 @@ class TemplateValidator:
                 rule_name="template_size",
                 rule_type="performance",
                 severity="warning",
-                message="Template is very large, consider breaking it into smaller parts"
+                message="Template is very large, consider breaking it into smaller parts",
+                suggestion="Split large templates into smaller, reusable components"
             ))
         
         # Check for complex expressions
-        complex_patterns = [
-            (r'{{\s*.*\..*\..*\..*}}', 'deep_attribute_access', 'Deep attribute access'),
-            (r'{{\s*.*\[.*\]\[.*\]}}', 'nested_indexing', 'Nested indexing'),
-        ]
-        
-        for pattern, rule_name, message in complex_patterns:
+        for pattern, rule_name, message in self.performance_patterns:
             if re.search(pattern, template_source):
                 results.append(ValidationResult(
                     rule_name=rule_name,
                     rule_type="performance",
                     severity="info",
-                    message=f"Performance consideration: {message}"
+                    message=f"Performance consideration: {message}",
+                    suggestion="Consider simplifying complex expressions"
+                ))
+        
+        # Check for redundant operations
+        redundant_patterns = [
+            (r'{{\s*.*\|length\s*}}.*{{\s*.*\|length\s*}}', 'redundant_length', 'Redundant length calculations'),
+            (r'{%\s*if\s+.*%}.*{%\s*if\s+.*%}', 'nested_conditions', 'Nested conditions that could be simplified'),
+        ]
+        
+        for pattern, rule_name, message in redundant_patterns:
+            if re.search(pattern, template_source, re.DOTALL):
+                results.append(ValidationResult(
+                    rule_name=rule_name,
+                    rule_type="performance",
+                    severity="info",
+                    message=f"Performance optimization: {message}",
+                    suggestion="Consider combining or simplifying conditions"
                 ))
         
         return results
     
+    def _validate_code_quality(self, template_name: str, template: Template) -> List[ValidationResult]:
+        """Validate template code quality."""
+        results = []
+        template_source = template.source
+        
+        # Check for consistent spacing
+        spacing_patterns = [
+            (r'{{\s*[^}]*\s*}}', 'variable_spacing', 'Inconsistent spacing around variables'),
+            (r'{%\s*[^%]*\s*%}', 'block_spacing', 'Inconsistent spacing around blocks'),
+        ]
+        
+        for pattern, rule_name, message in spacing_patterns:
+            if re.search(pattern, template_source):
+                results.append(ValidationResult(
+                    rule_name=rule_name,
+                    rule_type="style",
+                    severity="info",
+                    message=f"Code quality: {message}",
+                    suggestion="Use consistent spacing around template expressions"
+                ))
+        
+        # Check for meaningful variable names
+        var_pattern = r'{{\s*(\w+)\s*}}'
+        for match in re.finditer(var_pattern, template_source):
+            var_name = match.group(1)
+            if len(var_name) < 2 or var_name in ['x', 'y', 'z', 'i', 'j', 'k']:
+                results.append(ValidationResult(
+                    rule_name="variable_naming",
+                    rule_type="style",
+                    severity="warning",
+                    message=f"Variable name is too short or generic: {var_name}",
+                    suggestion="Use descriptive variable names"
+                ))
+        
+        # Check for comments
+        if not re.search(r'{#.*#}', template_source):
+            results.append(ValidationResult(
+                rule_name="documentation",
+                rule_type="style",
+                severity="info",
+                message="Template lacks comments",
+                suggestion="Add comments to explain complex template logic"
+            ))
+        
+        return results
+    
+    def _validate_template_structure(self, template_name: str, template: Template) -> List[ValidationResult]:
+        """Validate template structure and organization."""
+        results = []
+        template_source = template.source
+        
+        # Check for proper block structure
+        blocks = re.findall(r'{%\s*block\s+(\w+)\s*%}', template_source)
+        block_ends = re.findall(r'{%\s*endblock\s*%}', template_source)
+        
+        if len(blocks) != len(block_ends):
+            results.append(ValidationResult(
+                rule_name="block_structure",
+                rule_type="structure",
+                severity="error",
+                message="Mismatched block tags",
+                suggestion="Ensure all blocks have corresponding endblock tags"
+            ))
+        
+        # Check for proper macro structure
+        macros = re.findall(r'{%\s*macro\s+(\w+)\s*\(', template_source)
+        macro_ends = re.findall(r'{%\s*endmacro\s*%}', template_source)
+        
+        if len(macros) != len(macro_ends):
+            results.append(ValidationResult(
+                rule_name="macro_structure",
+                rule_type="structure",
+                severity="error",
+                message="Mismatched macro tags",
+                suggestion="Ensure all macros have corresponding endmacro tags"
+            ))
+        
+        # Check for proper include/import structure
+        includes = re.findall(r'{%\s*(?:include|import)\s+["\']([^"\']+)["\']', template_source)
+        for include in includes:
+            if not include.endswith('.jinja2'):
+                results.append(ValidationResult(
+                    rule_name="include_format",
+                    rule_type="structure",
+                    severity="warning",
+                    message=f"Include file should have .jinja2 extension: {include}",
+                    suggestion="Use .jinja2 extension for template files"
+                ))
+        
+        return results
+    
+    def _build_validation_result(self, validation_results: List[ValidationResult]) -> TemplateValidationResult:
+        """Build TemplateValidationResult from validation results."""
+        errors = [r.message for r in validation_results if r.severity == "error"]
+        warnings = [r.message for r in validation_results if r.severity == "warning"]
+        
+        return TemplateValidationResult(
+            is_valid=len(errors) == 0,
+            errors=errors,
+            warnings=warnings,
+            metadata=None  # This would need to be passed separately
+        )
+    
     def _load_validation_rules(self) -> List[ValidationRule]:
         """Load validation rules from configuration."""
-        # This could be loaded from a configuration file
-        # For now, return default rules
         return [
             ValidationRule(
                 rule_type="syntax",
@@ -454,7 +654,44 @@ class TemplateValidator:
                 description="Check for performance issues",
                 severity="info",
                 enabled=True
+            ),
+            ValidationRule(
+                rule_type="quality",
+                rule_name="quality_check",
+                description="Check code quality",
+                severity="info",
+                enabled=True
+            ),
+            ValidationRule(
+                rule_type="structure",
+                rule_name="structure_check",
+                description="Check template structure",
+                severity="error",
+                enabled=True
             )
+        ]
+    
+    def _load_security_patterns(self) -> List[Tuple[str, str, str, str]]:
+        """Load security patterns for validation."""
+        return [
+            (r'{{\s*.*\.__class__.*}}', 'class_access', 'Access to __class__ attribute', 'error'),
+            (r'{{\s*.*\.__dict__.*}}', 'dict_access', 'Access to __dict__ attribute', 'error'),
+            (r'{{\s*.*\.__globals__.*}}', 'globals_access', 'Access to __globals__ attribute', 'error'),
+            (r'{{\s*.*\.__builtins__.*}}', 'builtins_access', 'Access to __builtins__ attribute', 'error'),
+            (r'{{\s*.*\.__import__.*}}', 'import_access', 'Access to __import__ function', 'error'),
+            (r'{{\s*.*\.eval\(.*}}', 'eval_usage', 'Usage of eval function', 'error'),
+            (r'{{\s*.*\.exec\(.*}}', 'exec_usage', 'Usage of exec function', 'error'),
+            (r'{{\s*.*\.open\(.*}}', 'file_access', 'File system access detected', 'warning'),
+            (r'{{\s*.*\.read\(.*}}', 'file_read', 'File read operation detected', 'warning'),
+            (r'{{\s*.*\.write\(.*}}', 'file_write', 'File write operation detected', 'warning'),
+        ]
+    
+    def _load_performance_patterns(self) -> List[Tuple[str, str, str]]:
+        """Load performance patterns for validation."""
+        return [
+            (r'{{\s*.*\..*\..*\..*}}', 'deep_attribute_access', 'Deep attribute access'),
+            (r'{{\s*.*\[.*\]\[.*\]}}', 'nested_indexing', 'Nested indexing'),
+            (r'{{\s*.*\|.*\|.*\|.*}}', 'multiple_filters', 'Multiple filter chaining'),
         ]
     
     def get_validation_summary(self, template_name: str) -> Dict[str, Any]:
@@ -492,4 +729,16 @@ class TemplateValidator:
         for template_name in templates:
             results[template_name] = self.get_validation_summary(template_name)
         
-        return results 
+        return results
+    
+    def clear_cache(self) -> None:
+        """Clear the validation cache."""
+        self._validation_cache.clear()
+    
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Get cache statistics."""
+        return {
+            'cache_size': len(self._validation_cache),
+            'cache_ttl': self._cache_ttl,
+            'cached_templates': list(self._validation_cache.keys())
+        } 

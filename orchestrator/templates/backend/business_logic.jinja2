@@ -1,0 +1,367 @@
+# Business Logic Template for {{ business_logic_name }}
+# Generated on {{ timestamp }}
+
+import asyncio
+from typing import List, Optional, Dict, Any, Union
+from datetime import datetime, timedelta
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update, delete, and_, or_
+from sqlalchemy.exc import IntegrityError, NoResultFound
+import logging
+
+# Configure logging
+logger = logging.getLogger(__name__)
+
+class {{ business_logic_class }}:
+    """
+    Business logic class for {{ business_logic_name }}.
+    Handles all business rules, validation, and data processing.
+    """
+    
+    def __init__(self, db_session: AsyncSession):
+        self.db_session = db_session
+        self.logger = logging.getLogger(f"{__name__}.{{ business_logic_class }}")
+    
+    {% if crud_operations %}
+    # CRUD Operations
+    {% for operation in crud_operations %}
+    
+    async def {{ operation.name }}(self, {{ operation.parameters }}) -> {{ operation.return_type }}:
+        """
+        {{ operation.description }}
+        
+        Args:
+            {% for param in operation.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ operation.return_type }}: {{ operation.return_description }}
+            
+        Raises:
+            ValueError: If validation fails
+            IntegrityError: If database constraint is violated
+            NoResultFound: If requested resource is not found
+        """
+        try:
+            # Input validation
+            {% if operation.validation %}
+            {{ operation.validation }}
+            {% endif %}
+            
+            # Business rule validation
+            {% if operation.business_rules %}
+            {{ operation.business_rules }}
+            {% endif %}
+            
+            # Database operation
+            {% if operation.database_operation %}
+            {{ operation.database_operation }}
+            {% endif %}
+            
+            # Post-processing
+            {% if operation.post_processing %}
+            {{ operation.post_processing }}
+            {% endif %}
+            
+            # Log successful operation
+            self.logger.info(f"Successfully {{ operation.name }}d {{ operation.entity_name }}: {result}")
+            
+            return result
+            
+        except ValueError as e:
+            self.logger.warning(f"Validation error in {{ operation.name }}: {e}")
+            raise
+        except IntegrityError as e:
+            self.logger.error(f"Database integrity error in {{ operation.name }}: {e}")
+            raise
+        except NoResultFound as e:
+            self.logger.warning(f"Resource not found in {{ operation.name }}: {e}")
+            raise
+        except Exception as e:
+            self.logger.error(f"Unexpected error in {{ operation.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if business_rules %}
+    # Business Rules
+    {% for rule in business_rules %}
+    
+    async def {{ rule.name }}(self, {{ rule.parameters }}) -> {{ rule.return_type }}:
+        """
+        {{ rule.description }}
+        
+        Args:
+            {% for param in rule.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ rule.return_type }}: {{ rule.return_description }}
+        """
+        try:
+            {% if rule.implementation %}
+            {{ rule.implementation }}
+            {% else %}
+            # TODO: Implement business rule logic
+            pass
+            {% endif %}
+            
+        except Exception as e:
+            self.logger.error(f"Error in business rule {{ rule.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if validation_methods %}
+    # Validation Methods
+    {% for validation in validation_methods %}
+    
+    def {{ validation.name }}(self, {{ validation.parameters }}) -> bool:
+        """
+        {{ validation.description }}
+        
+        Args:
+            {% for param in validation.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            bool: True if validation passes, False otherwise
+        """
+        try:
+            {% if validation.implementation %}
+            {{ validation.implementation }}
+            {% else %}
+            # TODO: Implement validation logic
+            return True
+            {% endif %}
+            
+        except Exception as e:
+            self.logger.error(f"Error in validation {{ validation.name }}: {e}")
+            return False
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if data_processing %}
+    # Data Processing Methods
+    {% for processing in data_processing %}
+    
+    async def {{ processing.name }}(self, {{ processing.parameters }}) -> {{ processing.return_type }}:
+        """
+        {{ processing.description }}
+        
+        Args:
+            {% for param in processing.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ processing.return_type }}: {{ processing.return_description }}
+        """
+        try:
+            {% if processing.implementation %}
+            {{ processing.implementation }}
+            {% else %}
+            # TODO: Implement data processing logic
+            pass
+            {% endif %}
+            
+        except Exception as e:
+            self.logger.error(f"Error in data processing {{ processing.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if caching %}
+    # Caching Methods
+    {% for cache in caching %}
+    
+    async def {{ cache.name }}(self, {{ cache.parameters }}) -> {{ cache.return_type }}:
+        """
+        {{ cache.description }}
+        
+        Args:
+            {% for param in cache.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ cache.return_type }}: {{ cache.return_description }}
+        """
+        try:
+            # Check cache first
+            {% if cache.cache_check %}
+            {{ cache.cache_check }}
+            {% endif %}
+            
+            # If not in cache, fetch from source
+            {% if cache.source_fetch %}
+            {{ cache.source_fetch }}
+            {% endif %}
+            
+            # Store in cache
+            {% if cache.cache_store %}
+            {{ cache.cache_store }}
+            {% endif %}
+            
+            return result
+            
+        except Exception as e:
+            self.logger.error(f"Error in caching {{ cache.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if batch_operations %}
+    # Batch Operations
+    {% for batch in batch_operations %}
+    
+    async def {{ batch.name }}(self, {{ batch.parameters }}) -> {{ batch.return_type }}:
+        """
+        {{ batch.description }}
+        
+        Args:
+            {% for param in batch.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ batch.return_type }}: {{ batch.return_description }}
+        """
+        try:
+            results = []
+            errors = []
+            
+            # Process items in batches
+            {% if batch.batch_processing %}
+            {{ batch.batch_processing }}
+            {% else %}
+            for item in {{ batch.items_parameter }}:
+                try:
+                    result = await self._process_single_item(item)
+                    results.append(result)
+                except Exception as e:
+                    errors.append({"item": item, "error": str(e)})
+                    self.logger.warning(f"Error processing item {item}: {e}")
+            {% endif %}
+            
+            # Return results with error summary
+            return {
+                "successful": results,
+                "errors": errors,
+                "total_processed": len({{ batch.items_parameter }}),
+                "successful_count": len(results),
+                "error_count": len(errors)
+            }
+            
+        except Exception as e:
+            self.logger.error(f"Error in batch operation {{ batch.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    {% if async_operations %}
+    # Async Operations
+    {% for async_op in async_operations %}
+    
+    async def {{ async_op.name }}(self, {{ async_op.parameters }}) -> {{ async_op.return_type }}:
+        """
+        {{ async_op.description }}
+        
+        Args:
+            {% for param in async_op.parameters_list %}
+            {{ param.name }}: {{ param.type }} - {{ param.description }}
+            {% endfor %}
+            
+        Returns:
+            {{ async_op.return_type }}: {{ async_op.return_description }}
+        """
+        try:
+            # Create tasks for concurrent execution
+            {% if async_op.task_creation %}
+            {{ async_op.task_creation }}
+            {% endif %}
+            
+            # Execute tasks concurrently
+            {% if async_op.concurrent_execution %}
+            {{ async_op.concurrent_execution }}
+            {% else %}
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            {% endif %}
+            
+            # Process results
+            {% if async_op.result_processing %}
+            {{ async_op.result_processing }}
+            {% else %}
+            processed_results = []
+            for result in results:
+                if isinstance(result, Exception):
+                    self.logger.error(f"Task failed: {result}")
+                else:
+                    processed_results.append(result)
+            {% endif %}
+            
+            return processed_results
+            
+        except Exception as e:
+            self.logger.error(f"Error in async operation {{ async_op.name }}: {e}")
+            raise
+    
+    {% endfor %}
+    {% endif %}
+    
+    # Utility Methods
+    
+    def _validate_required_fields(self, data: Dict[str, Any], required_fields: List[str]) -> None:
+        """Validate that all required fields are present in the data."""
+        missing_fields = [field for field in required_fields if field not in data or data[field] is None]
+        if missing_fields:
+            raise ValueError(f"Missing required fields: {', '.join(missing_fields)}")
+    
+    def _sanitize_input(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Sanitize input data to prevent injection attacks."""
+        sanitized = {}
+        for key, value in data.items():
+            if isinstance(value, str):
+                # Basic string sanitization
+                sanitized[key] = value.strip()
+            else:
+                sanitized[key] = value
+        return sanitized
+    
+    def _log_operation(self, operation: str, details: Dict[str, Any]) -> None:
+        """Log operation details for audit purposes."""
+        self.logger.info(f"Operation: {operation}, Details: {details}")
+    
+    def _handle_database_error(self, error: Exception, operation: str) -> None:
+        """Handle database errors with appropriate logging and re-raising."""
+        if isinstance(error, IntegrityError):
+            self.logger.error(f"Database integrity error in {operation}: {error}")
+            raise ValueError(f"Data constraint violation: {error}")
+        elif isinstance(error, NoResultFound):
+            self.logger.warning(f"No result found in {operation}: {error}")
+            raise ValueError(f"Requested resource not found")
+        else:
+            self.logger.error(f"Database error in {operation}: {error}")
+            raise error
+
+# Factory function for creating business logic instances
+def create_{{ business_logic_name.lower() }}_business_logic(db_session: AsyncSession) -> {{ business_logic_class }}:
+    """
+    Factory function to create a {{ business_logic_class }} instance.
+    
+    Args:
+        db_session: Database session for database operations
+        
+    Returns:
+        {{ business_logic_class }}: Configured business logic instance
+    """
+    return {{ business_logic_class }}(db_session) 

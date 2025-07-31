@@ -1,0 +1,148 @@
+{
+  "name": "fastapi_auth_endpoint",
+  "version": "2.0.0",
+  "description": "A comprehensive FastAPI endpoint template with JWT authentication, role-based access control, rate limiting, and security best practices",
+  "author": "orchestrator-ai",
+  "created_at": "2025-01-27T00:00:00",
+  "updated_at": "2025-01-27T00:00:00",
+  "tags": ["fastapi", "python", "api", "backend", "endpoint", "authentication", "security", "jwt", "rbac"],
+  "category": "backend",
+  "complexity": "high",
+  "dependencies": ["fastapi", "pydantic", "uvicorn", "python-jose[cryptography]", "passlib[bcrypt]", "python-multipart"],
+  "context_dependencies": {
+    "python_version": ">=3.8",
+    "fastapi_version": ">=0.100.0",
+    "security_requirements": "jwt, bcrypt, rate_limiting"
+  },
+  "validation_rules": {
+    "required_variables": [
+      "endpoint_prefix", "endpoint_tag", "request_model", "response_model",
+      "http_method", "endpoint_path", "endpoint_function_name",
+      "request_fields", "response_fields", "secret_key"
+    ],
+    "variable_types": {
+      "endpoint_prefix": "string",
+      "endpoint_tag": "string",
+      "request_model": "string",
+      "response_model": "string",
+      "http_method": "string",
+      "endpoint_path": "string",
+      "endpoint_function_name": "string",
+      "request_fields": "array",
+      "response_fields": "array",
+      "auth_required": "boolean",
+      "endpoint_description": "string",
+      "secret_key": "string",
+      "access_token_expire_minutes": "number",
+      "rate_limit_max_requests": "number",
+      "required_permission": "string",
+      "required_role": "string",
+      "validation_rules": "array",
+      "input_validation": "string",
+      "business_logic": "string",
+      "api_version": "string"
+    },
+    "security_requirements": {
+      "secret_key": "Must be a strong, randomly generated key",
+      "access_token_expire_minutes": "Should be between 15-60 minutes",
+      "rate_limit_max_requests": "Should be reasonable for the endpoint type"
+    }
+  },
+  "examples": [
+    {
+      "name": "Protected User Management Endpoint",
+      "variables": {
+        "endpoint_prefix": "/api/v1",
+        "endpoint_tag": "users",
+        "request_model": "UserUpdate",
+        "response_model": "UserUpdate",
+        "http_method": "put",
+        "endpoint_path": "/users/{user_id}",
+        "endpoint_function_name": "update_user",
+        "auth_required": true,
+        "endpoint_description": "Update user profile with authentication and authorization",
+        "secret_key": "your-super-secret-key-here",
+        "access_token_expire_minutes": 30,
+        "rate_limit_max_requests": 50,
+        "required_permission": "WRITE",
+        "required_role": "USER",
+        "request_fields": [
+          {"name": "user_id", "type": "str", "description": "User ID from path parameter"},
+          {"name": "username", "type": "str", "description": "New username"},
+          {"name": "email", "type": "str", "description": "New email address"}
+        ],
+        "response_fields": [
+          {"name": "user_id", "type": "str", "description": "Updated user ID"},
+          {"name": "username", "type": "str", "description": "Updated username"},
+          {"name": "email", "type": "str", "description": "Updated email"},
+          {"name": "updated_at", "type": "str", "description": "Update timestamp"}
+        ],
+        "validation_rules": [
+          {
+            "field": "email",
+            "validation_logic": "if not '@' in v: raise ValueError('Invalid email format')"
+          }
+        ],
+        "input_validation": "# Validate user can only update their own profile\nif request.user_id != current_user.id and current_user.role != UserRole.ADMIN:\n    raise HTTPException(status_code=403, detail='Can only update own profile')",
+        "business_logic": "# Update user in database\n# user = await update_user_in_database(request.user_id, request.dict())\n# result = user.dict()\n# result['updated_at'] = datetime.utcnow().isoformat()",
+        "api_version": "1.0.0"
+      }
+    },
+    {
+      "name": "Admin-Only System Configuration Endpoint",
+      "variables": {
+        "endpoint_prefix": "/api/v1",
+        "endpoint_tag": "admin",
+        "request_model": "SystemConfig",
+        "response_model": "SystemConfig",
+        "http_method": "post",
+        "endpoint_path": "/admin/config",
+        "endpoint_function_name": "update_system_config",
+        "auth_required": true,
+        "endpoint_description": "Update system configuration (admin only)",
+        "secret_key": "your-super-secret-key-here",
+        "access_token_expire_minutes": 15,
+        "rate_limit_max_requests": 10,
+        "required_permission": "ADMIN",
+        "required_role": "ADMIN",
+        "request_fields": [
+          {"name": "config_key", "type": "str", "description": "Configuration key"},
+          {"name": "config_value", "type": "str", "description": "Configuration value"},
+          {"name": "description", "type": "str", "description": "Configuration description"}
+        ],
+        "response_fields": [
+          {"name": "config_key", "type": "str", "description": "Updated configuration key"},
+          {"name": "config_value", "type": "str", "description": "Updated configuration value"},
+          {"name": "updated_by", "type": "str", "description": "User who updated the config"},
+          {"name": "updated_at", "type": "str", "description": "Update timestamp"}
+        ],
+        "input_validation": "# Validate configuration key format\nif not request.config_key.isalnum() and '_' not in request.config_key:\n    raise HTTPException(status_code=400, detail='Invalid config key format')",
+        "business_logic": "# Update system configuration\n# config = await update_system_configuration(request.config_key, request.config_value)\n# result = config.dict()\n# result['updated_by'] = current_user.username\n# result['updated_at'] = datetime.utcnow().isoformat()",
+        "api_version": "1.0.0"
+      }
+    }
+  ],
+  "security_features": [
+    "JWT token authentication",
+    "Role-based access control (RBAC)",
+    "Permission-based authorization",
+    "Rate limiting",
+    "Password hashing with bcrypt",
+    "Secure token refresh",
+    "Input validation and sanitization",
+    "Audit logging",
+    "Error handling with secure error IDs",
+    "Health check endpoint"
+  ],
+  "best_practices": [
+    "Use environment variables for secret keys",
+    "Implement proper error handling",
+    "Add comprehensive logging",
+    "Use HTTPS in production",
+    "Regular security audits",
+    "Token blacklisting for logout",
+    "Input sanitization",
+    "Rate limiting per user",
+    "Audit trail for all actions"
+  ]
+} 

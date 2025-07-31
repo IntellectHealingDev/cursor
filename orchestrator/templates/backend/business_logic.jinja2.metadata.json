@@ -1,0 +1,188 @@
+{
+  "name": "business_logic",
+  "version": "1.0.0",
+  "description": "A comprehensive business logic template with CRUD operations, validation, data processing, caching, and async operations",
+  "author": "orchestrator-ai",
+  "created_at": "2025-01-27T00:00:00",
+  "updated_at": "2025-01-27T00:00:00",
+  "tags": ["python", "business-logic", "crud", "validation", "async", "caching", "database"],
+  "category": "backend",
+  "complexity": "high",
+  "dependencies": ["sqlalchemy", "asyncio", "logging", "typing"],
+  "context_dependencies": {
+    "python_version": ">=3.8",
+    "sqlalchemy_version": ">=1.4.0"
+  },
+  "validation_rules": {
+    "required_variables": [
+      "business_logic_name", "business_logic_class", "timestamp"
+    ],
+    "variable_types": {
+      "business_logic_name": "string",
+      "business_logic_class": "string",
+      "timestamp": "string",
+      "crud_operations": "array",
+      "business_rules": "array",
+      "validation_methods": "array",
+      "data_processing": "array",
+      "caching": "array",
+      "batch_operations": "array",
+      "async_operations": "array"
+    }
+  },
+  "examples": [
+    {
+      "name": "User Management Business Logic",
+      "variables": {
+        "business_logic_name": "User Management",
+        "business_logic_class": "UserBusinessLogic",
+        "timestamp": "2025-01-27T10:00:00Z",
+        "crud_operations": [
+          {
+            "name": "create_user",
+            "parameters": "user_data: Dict[str, Any]",
+            "return_type": "User",
+            "description": "Create a new user with validation",
+            "parameters_list": [
+              {"name": "user_data", "type": "Dict[str, Any]", "description": "User data dictionary"}
+            ],
+            "return_description": "Created user object",
+            "entity_name": "user",
+            "validation": "self._validate_required_fields(user_data, ['username', 'email', 'password'])\nsanitized_data = self._sanitize_input(user_data)",
+            "business_rules": "# Check if username/email already exists\n# existing_user = await self._check_user_exists(user_data['username'], user_data['email'])\n# if existing_user:\n#     raise ValueError('User already exists')",
+            "database_operation": "# Create user in database\n# user = User(**sanitized_data)\n# self.db_session.add(user)\n# await self.db_session.commit()\n# await self.db_session.refresh(user)\n# result = user",
+            "post_processing": "# Send welcome email\n# await self._send_welcome_email(user.email)"
+          },
+          {
+            "name": "get_user",
+            "parameters": "user_id: str",
+            "return_type": "User",
+            "description": "Get user by ID",
+            "parameters_list": [
+              {"name": "user_id", "type": "str", "description": "User ID"}
+            ],
+            "return_description": "User object",
+            "entity_name": "user",
+            "validation": "if not user_id:\n    raise ValueError('User ID is required')",
+            "database_operation": "# Fetch user from database\n# stmt = select(User).where(User.id == user_id)\n# result = await self.db_session.execute(stmt)\n# user = result.scalar_one_or_none()\n# if not user:\n#     raise NoResultFound('User not found')"
+          }
+        ],
+        "business_rules": [
+          {
+            "name": "validate_user_permissions",
+            "parameters": "user_id: str, required_permissions: List[str]",
+            "return_type": "bool",
+            "description": "Validate if user has required permissions",
+            "parameters_list": [
+              {"name": "user_id", "type": "str", "description": "User ID"},
+              {"name": "required_permissions", "type": "List[str]", "description": "List of required permissions"}
+            ],
+            "return_description": "True if user has all required permissions"
+          }
+        ],
+        "validation_methods": [
+          {
+            "name": "validate_email_format",
+            "parameters": "email: str",
+            "description": "Validate email format",
+            "parameters_list": [
+              {"name": "email", "type": "str", "description": "Email address to validate"}
+            ],
+            "implementation": "import re\nemail_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'\nreturn bool(re.match(email_pattern, email))"
+          }
+        ],
+        "caching": [
+          {
+            "name": "get_user_cached",
+            "parameters": "user_id: str",
+            "return_type": "User",
+            "description": "Get user with caching",
+            "parameters_list": [
+              {"name": "user_id", "type": "str", "description": "User ID"}
+            ],
+            "return_description": "User object from cache or database",
+            "cache_check": "# Check Redis cache\n# cache_key = f'user:{user_id}'\n# cached_user = await redis.get(cache_key)\n# if cached_user:\n#     return User.parse_raw(cached_user)",
+            "source_fetch": "# Fetch from database\n# user = await self.get_user(user_id)",
+            "cache_store": "# Store in cache for 1 hour\n# await redis.setex(cache_key, 3600, user.json())"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Order Processing Business Logic",
+      "variables": {
+        "business_logic_name": "Order Processing",
+        "business_logic_class": "OrderBusinessLogic",
+        "timestamp": "2025-01-27T10:00:00Z",
+        "crud_operations": [
+          {
+            "name": "create_order",
+            "parameters": "order_data: Dict[str, Any], user_id: str",
+            "return_type": "Order",
+            "description": "Create a new order with inventory check",
+            "parameters_list": [
+              {"name": "order_data", "type": "Dict[str, Any]", "description": "Order data"},
+              {"name": "user_id", "type": "str", "description": "User ID placing the order"}
+            ],
+            "return_description": "Created order object",
+            "entity_name": "order",
+            "business_rules": "# Check inventory availability\n# for item in order_data['items']:\n#     available = await self._check_inventory(item['product_id'], item['quantity'])\n#     if not available:\n#         raise ValueError(f'Insufficient inventory for product {item[\"product_id\"]}')",
+            "database_operation": "# Create order in database\n# order = Order(user_id=user_id, **order_data)\n# self.db_session.add(order)\n# await self.db_session.commit()\n# await self.db_session.refresh(order)\n# result = order"
+          }
+        ],
+        "batch_operations": [
+          {
+            "name": "process_bulk_orders",
+            "parameters": "orders: List[Dict[str, Any]]",
+            "return_type": "Dict[str, Any]",
+            "description": "Process multiple orders in batch",
+            "parameters_list": [
+              {"name": "orders", "type": "List[Dict[str, Any]]", "description": "List of orders to process"}
+            ],
+            "return_description": "Batch processing results with success/error counts",
+            "items_parameter": "orders",
+            "batch_processing": "# Process in batches of 10\nbatch_size = 10\nfor i in range(0, len(orders), batch_size):\n    batch = orders[i:i + batch_size]\n    batch_tasks = [self.create_order(order, order['user_id']) for order in batch]\n    batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)\n    \n    for j, result in enumerate(batch_results):\n        if isinstance(result, Exception):\n            errors.append({'item': batch[j], 'error': str(result)})\n        else:\n            results.append(result)"
+          }
+        ],
+        "async_operations": [
+          {
+            "name": "process_order_async",
+            "parameters": "order_data: Dict[str, Any]",
+            "return_type": "List[Any]",
+            "description": "Process order with concurrent operations",
+            "parameters_list": [
+              {"name": "order_data", "type": "Dict[str, Any]", "description": "Order data"}
+            ],
+            "return_description": "Results from concurrent operations",
+            "task_creation": "# Create concurrent tasks\ntasks = [\n    self._validate_inventory(order_data['items']),\n    self._check_user_credit(order_data['user_id']),\n    self._calculate_taxes(order_data['items']),\n    self._apply_discounts(order_data['user_id'], order_data['items'])\n]",
+            "result_processing": "# Process results\ninventory_valid, credit_ok, taxes, discounts = results\nif not inventory_valid:\n    raise ValueError('Inventory validation failed')\nif not credit_ok:\n    raise ValueError('Insufficient credit')"
+          }
+        ]
+      }
+    }
+  ],
+  "features": [
+    "CRUD operations with comprehensive error handling",
+    "Business rule validation",
+    "Input validation and sanitization",
+    "Data processing methods",
+    "Caching integration",
+    "Batch processing capabilities",
+    "Async/await support",
+    "Comprehensive logging",
+    "Database error handling",
+    "Audit trail support"
+  ],
+  "best_practices": [
+    "Always validate input data",
+    "Use proper error handling and logging",
+    "Implement business rules as separate methods",
+    "Use async/await for database operations",
+    "Implement caching for frequently accessed data",
+    "Process batch operations efficiently",
+    "Log all operations for audit purposes",
+    "Sanitize input to prevent injection attacks",
+    "Use type hints for better code clarity",
+    "Handle database errors gracefully"
+  ]
+} 

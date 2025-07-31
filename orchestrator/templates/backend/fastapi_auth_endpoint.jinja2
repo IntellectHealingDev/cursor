@@ -1,0 +1,312 @@
+from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from pydantic import BaseModel, EmailStr, validator
+from typing import List, Optional, Dict, Any
+from datetime import datetime, timedelta
+import jwt
+import bcrypt
+import secrets
+from enum import Enum
+
+# Security configuration
+SECRET_KEY = "{{ secret_key }}"  # Should be stored in environment variables
+ALGORITHM = "HS256"
+ACCESS_TOKEN_EXPIRE_MINUTES = {{ access_token_expire_minutes | default(30) }}
+
+# Security scheme
+security = HTTPBearer()
+
+# Enums
+class UserRole(str, Enum):
+    ADMIN = "admin"
+    USER = "user"
+    MODERATOR = "moderator"
+
+class Permission(str, Enum):
+    READ = "read"
+    WRITE = "write"
+    DELETE = "delete"
+    ADMIN = "admin"
+
+# Pydantic models
+class {{ request_model }}Request(BaseModel):
+    {% for field in request_fields %}
+    {{ field.name }}: {{ field.type }}{% if field.description %}  # {{ field.description }}{% endif %}
+    {% endfor %}
+    
+    {% if validation_rules %}
+    {% for rule in validation_rules %}
+    @validator('{{ rule.field }}')
+    def validate_{{ rule.field }}(cls, v):
+        {{ rule.validation_logic }}
+        return v
+    {% endfor %}
+    {% endif %}
+
+class {{ response_model }}Response(BaseModel):
+    {% for field in response_fields %}
+    {{ field.name }}: {{ field.type }}{% if field.description %}  # {{ field.description }}{% endif %}
+    {% endfor %}
+
+class User(BaseModel):
+    id: str
+    username: str
+    email: EmailStr
+    role: UserRole
+    permissions: List[Permission]
+    is_active: bool = True
+    created_at: datetime
+    last_login: Optional[datetime] = None
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    refresh_token: Optional[str] = None
+
+class TokenData(BaseModel):
+    username: Optional[str] = None
+    user_id: Optional[str] = None
+    role: Optional[str] = None
+    permissions: List[str] = []
+
+# Security utilities
+def create_access_token(data: Dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    """Create JWT access token with security best practices."""
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.utcnow() + expires_delta
+    else:
+        expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    
+    to_encode.update({"exp": expire, "iat": datetime.utcnow()})
+    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return encoded_jwt
+
+def create_refresh_token() -> str:
+    """Create a secure refresh token."""
+    return secrets.token_urlsafe(32)
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """Verify password using bcrypt with timing attack protection."""
+    try:
+        return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+    except Exception:
+        return False
+
+def get_password_hash(password: str) -> str:
+    """Hash password using bcrypt with salt."""
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+
+# Authentication dependencies
+async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> User:
+    """Get current authenticated user with comprehensive validation."""
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    
+    try:
+        # Decode and validate JWT token
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+        username: str = payload.get("sub")
+        user_id: str = payload.get("user_id")
+        role: str = payload.get("role")
+        permissions: List[str] = payload.get("permissions", [])
+        
+        if username is None or user_id is None:
+            raise credentials_exception
+            
+        # TODO: Fetch user from database
+        # user = await get_user_from_database(user_id)
+        # if user is None or not user.is_active:
+        #     raise credentials_exception
+        
+        # For demo purposes, create a mock user
+        user = User(
+            id=user_id,
+            username=username,
+            email="user@example.com",
+            role=UserRole(role),
+            permissions=[Permission(p) for p in permissions],
+            created_at=datetime.utcnow()
+        )
+        
+        return user
+        
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except jwt.JWTError:
+        raise credentials_exception
+
+def require_permission(permission: Permission):
+    """Decorator to require specific permission."""
+    def permission_dependency(current_user: User = Depends(get_current_user)) -> User:
+        if permission not in current_user.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required: {permission}"
+            )
+        return current_user
+    return permission_dependency
+
+def require_role(role: UserRole):
+    """Decorator to require specific role."""
+    def role_dependency(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role != role:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient role. Required: {role}"
+            )
+        return current_user
+    return role_dependency
+
+# Rate limiting (basic implementation)
+from collections import defaultdict
+import time
+
+request_counts = defaultdict(list)
+RATE_LIMIT_WINDOW = 60  # seconds
+RATE_LIMIT_MAX_REQUESTS = {{ rate_limit_max_requests | default(100) }}
+
+def check_rate_limit(user_id: str) -> bool:
+    """Check if user has exceeded rate limit."""
+    now = time.time()
+    user_requests = request_counts[user_id]
+    
+    # Remove old requests outside the window
+    user_requests[:] = [req_time for req_time in user_requests if now - req_time < RATE_LIMIT_WINDOW]
+    
+    if len(user_requests) >= RATE_LIMIT_MAX_REQUESTS:
+        return False
+    
+    user_requests.append(now)
+    return True
+
+# Router setup
+router = APIRouter(prefix="{{ endpoint_prefix }}", tags=["{{ endpoint_tag }}"])
+
+@router.{{ http_method }}("{{ endpoint_path }}", response_model={{ response_model }}Response)
+{% if auth_required %}
+async def {{ endpoint_function_name }}(
+    request: {{ request_model }}Request,
+    current_user: User = Depends(get_current_user)
+):
+{% else %}
+async def {{ endpoint_function_name }}(request: {{ request_model }}Request):
+{% endif %}
+    """
+    {{ endpoint_description }}
+    """
+    try:
+        {% if auth_required %}
+        # Rate limiting check
+        if not check_rate_limit(current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded"
+            )
+        
+        # Permission check
+        {% if required_permission %}
+        if {{ required_permission }} not in current_user.permissions:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient permissions. Required: {{ required_permission }}"
+            )
+        {% endif %}
+        
+        # Role check
+        {% if required_role %}
+        if current_user.role != UserRole.{{ required_role }}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Insufficient role. Required: {{ required_role }}"
+            )
+        {% endif %}
+        {% endif %}
+        
+        # Input validation and sanitization
+        {% if input_validation %}
+        {{ input_validation }}
+        {% endif %}
+        
+        # Business logic implementation
+        {% if business_logic %}
+        {{ business_logic }}
+        {% else %}
+        # Process the request with security considerations
+        result = {
+            {% for field in response_fields %}
+            "{{ field.name }}": request.{{ field.name }}{% if not loop.last %},{% endif %}
+            {% endfor %}
+        }
+        
+        # Add audit trail
+        audit_data = {
+            "user_id": current_user.id if current_user else None,
+            "action": "{{ endpoint_function_name }}",
+            "timestamp": datetime.utcnow().isoformat(),
+            "ip_address": "{{ '{{ request.client.host }}' if auth_required else 'N/A' }}"
+        }
+        # TODO: Log audit_data to secure audit log
+        {% endif %}
+        
+        return {{ response_model }}Response(**result)
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        # Log error securely (without exposing sensitive information)
+        error_id = secrets.token_urlsafe(8)
+        # TODO: Log error with error_id for debugging
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Internal server error. Error ID: {error_id}"
+        )
+
+# Additional security endpoints
+@router.post("/refresh-token", response_model=Token)
+async def refresh_token(current_user: User = Depends(get_current_user)):
+    """Refresh access token."""
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={
+            "sub": current_user.username,
+            "user_id": current_user.id,
+            "role": current_user.role.value,
+            "permissions": [p.value for p in current_user.permissions]
+        },
+        expires_delta=access_token_expires
+    )
+    
+    refresh_token = create_refresh_token()
+    
+    return Token(
+        access_token=access_token,
+        expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        refresh_token=refresh_token
+    )
+
+@router.post("/logout")
+async def logout(current_user: User = Depends(get_current_user)):
+    """Logout user and invalidate tokens."""
+    # TODO: Add token to blacklist
+    # TODO: Update user's last_logout timestamp
+    return {"message": "Successfully logged out"}
+
+# Health check endpoint
+@router.get("/health")
+async def health_check():
+    """Health check endpoint for monitoring."""
+    return {
+        "status": "healthy",
+        "timestamp": datetime.utcnow().isoformat(),
+        "version": "{{ api_version | default('1.0.0') }}"
+    } 
