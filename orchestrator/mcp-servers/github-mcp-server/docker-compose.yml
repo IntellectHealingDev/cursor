@@ -1,0 +1,16 @@
+version: '3.8'
+
+services:
+  github-mcp-server:
+    image: ghcr.io/github/github-mcp-server:latest
+    container_name: github-mcp-server
+    environment:
+      - GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PERSONAL_ACCESS_TOKEN}
+      # Enable all toolsets for maximum functionality
+      - GITHUB_TOOLSETS=all
+      # Optional: Set to 1 if you want read-only mode
+      # - GITHUB_READ_ONLY=0
+    ports:
+      # The server will be accessible on localhost:3000
+      - "3000:3000"
+    restart: unless-stopped

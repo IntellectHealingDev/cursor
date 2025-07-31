@@ -1,6 +1,5 @@
 # Project specific
 .cursor/
-mcp-servers/
 
 # General
 **/.env
