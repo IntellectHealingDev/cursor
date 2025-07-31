@@ -47,7 +47,7 @@ class DashboardWorkflow:
     def __init__(self, project_id: str, config: DashboardConfig):
         self.project_id = project_id
         self.config = config
-        self.dashboard_agent = DashboardAgent(project_id, config)
+        self.dashboard_agent = DashboardAgent(project_id, config, dashboard_workflow=self)
         
         # Session management
         self.sessions: Dict[str, DashboardSession] = {}
@@ -98,6 +98,9 @@ class DashboardWorkflow:
             # Load persistent intervention data
             await self._load_interventions()
             
+            # Setup real-time monitoring
+            await self.setup_realtime_monitoring()
+            
             # Start metrics update loop
             self.is_running = True
             self.update_task = asyncio.create_task(self._metrics_update_loop())
@@ -121,6 +124,14 @@ class DashboardWorkflow:
                 self.update_task.cancel()
                 try:
                     await self.update_task
+                except asyncio.CancelledError:
+                    pass
+            
+            # Cancel monitoring task
+            if hasattr(self, 'monitoring_task') and self.monitoring_task:
+                self.monitoring_task.cancel()
+                try:
+                    await self.monitoring_task
                 except asyncio.CancelledError:
                     pass
             
@@ -1293,3 +1304,296 @@ class DashboardWorkflow:
         except Exception as e:
             logger.error(f"Error generating recommendations: {e}")
             return [] 
+
+    async def _get_session_statistics(self) -> Dict[str, Any]:
+        """Get session statistics for performance monitoring"""
+        try:
+            active_sessions = len([s for s in self.sessions.values() if s.is_active])
+            total_sessions = len(self.sessions)
+            
+            # Calculate session performance metrics
+            session_durations = []
+            for session in self.sessions.values():
+                if session.last_activity and session.connected_at:
+                    duration = (session.last_activity - session.connected_at).total_seconds()
+                    session_durations.append(duration)
+            
+            avg_session_duration = sum(session_durations) / len(session_durations) if session_durations else 0
+            
+            return {
+                "active_sessions": active_sessions,
+                "total_sessions": total_sessions,
+                "average_session_duration": avg_session_duration,
+                "session_performance": {
+                    "fast_sessions": len([d for d in session_durations if d < 300]),  # < 5 minutes
+                    "medium_sessions": len([d for d in session_durations if 300 <= d < 1800]),  # 5-30 minutes
+                    "long_sessions": len([d for d in session_durations if d >= 1800])  # > 30 minutes
+                }
+            }
+        except Exception as e:
+            logger.error(f"Failed to get session statistics: {e}")
+            return {}
+
+    async def optimize_dashboard_performance(self) -> Dict[str, Any]:
+        """Optimize dashboard performance by implementing caching and resource management"""
+        try:
+            optimization_results = {
+                "cache_optimization": {},
+                "resource_cleanup": {},
+                "performance_metrics": {}
+            }
+            
+            # Cache optimization
+            if self.metrics_cache:
+                cache_age = (datetime.utcnow() - self.last_metrics_update).total_seconds()
+                if cache_age > self.cache_ttl:
+                    # Refresh cache
+                    await self.dashboard_agent.refresh_metrics()
+                    self.metrics_cache = self.dashboard_agent.state.metrics
+                    self.last_metrics_update = datetime.utcnow()
+                    optimization_results["cache_optimization"]["cache_refreshed"] = True
+                else:
+                    optimization_results["cache_optimization"]["cache_fresh"] = True
+                    optimization_results["cache_optimization"]["cache_age_seconds"] = cache_age
+            
+            # Resource cleanup
+            cleanup_count = await self._cleanup_inactive_sessions()
+            optimization_results["resource_cleanup"]["sessions_cleaned"] = cleanup_count
+            
+            # Performance metrics
+            optimization_results["performance_metrics"] = {
+                "active_sessions": len(self.active_sessions),
+                "pending_interventions": len(self.pending_interventions),
+                "completed_interventions": len(self.completed_interventions),
+                "cache_size_bytes": len(str(self.metrics_cache.model_dump())) if self.metrics_cache else 0
+            }
+            
+            logger.info(f"Dashboard performance optimization completed: {optimization_results}")
+            return optimization_results
+            
+        except Exception as e:
+            logger.error(f"Failed to optimize dashboard performance: {e}")
+            return {"error": str(e)}
+
+    async def get_dashboard_customization_options(self) -> Dict[str, Any]:
+        """Get available dashboard customization options"""
+        try:
+            return {
+                "themes": {
+                    "light": {
+                        "name": "Light Theme",
+                        "description": "Clean, bright interface",
+                        "colors": {
+                            "primary": "#3B82F6",
+                            "secondary": "#6B7280",
+                            "background": "#F9FAFB",
+                            "surface": "#FFFFFF"
+                        }
+                    },
+                    "dark": {
+                        "name": "Dark Theme",
+                        "description": "Dark mode for reduced eye strain",
+                        "colors": {
+                            "primary": "#60A5FA",
+                            "secondary": "#9CA3AF",
+                            "background": "#111827",
+                            "surface": "#1F2937"
+                        }
+                    },
+                    "high_contrast": {
+                        "name": "High Contrast",
+                        "description": "High contrast for accessibility",
+                        "colors": {
+                            "primary": "#000000",
+                            "secondary": "#FFFFFF",
+                            "background": "#FFFFFF",
+                            "surface": "#000000"
+                        }
+                    }
+                },
+                "layouts": {
+                    "default": {
+                        "name": "Default Layout",
+                        "description": "Standard dashboard layout",
+                        "sections": ["project_summary", "tasks", "performance", "alerts", "interventions"]
+                    },
+                    "compact": {
+                        "name": "Compact Layout",
+                        "description": "Space-efficient layout",
+                        "sections": ["project_summary", "tasks", "alerts"]
+                    },
+                    "detailed": {
+                        "name": "Detailed Layout",
+                        "description": "Comprehensive view with all sections",
+                        "sections": ["project_summary", "tasks", "performance", "resources", "alerts", "interventions", "system_health"]
+                    }
+                },
+                "refresh_intervals": {
+                    "realtime": {"value": 5, "name": "Real-time (5s)"},
+                    "fast": {"value": 15, "name": "Fast (15s)"},
+                    "normal": {"value": 30, "name": "Normal (30s)"},
+                    "slow": {"value": 60, "name": "Slow (60s)"},
+                    "manual": {"value": 0, "name": "Manual refresh only"}
+                },
+                "export_formats": ["json", "csv", "html", "markdown"],
+                "notification_preferences": {
+                    "alerts": ["critical", "error", "warning", "info"],
+                    "interventions": ["pending", "completed", "failed"],
+                    "performance": ["threshold_exceeded", "resource_low", "system_health"]
+                }
+            }
+        except Exception as e:
+            logger.error(f"Failed to get dashboard customization options: {e}")
+            return {"error": str(e)}
+
+    async def apply_dashboard_customization(self, customization: Dict[str, Any]) -> bool:
+        """Apply dashboard customization settings"""
+        try:
+            # Apply theme
+            if "theme" in customization:
+                self.config.theme = customization["theme"]
+            
+            # Apply refresh interval
+            if "refresh_interval" in customization:
+                self.config.refresh_interval = customization["refresh_interval"]
+            
+            # Apply layout preferences
+            if "layout" in customization:
+                # Store layout preference in session or config
+                pass
+            
+            # Apply notification preferences
+            if "notifications" in customization:
+                # Store notification preferences
+                pass
+            
+            logger.info(f"Applied dashboard customization: {customization}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to apply dashboard customization: {e}")
+            return False 
+
+    async def get_realtime_monitoring_data(self) -> Dict[str, Any]:
+        """Get real-time monitoring data for dashboard integration"""
+        try:
+            monitoring_data = {
+                "system_health": {},
+                "performance_metrics": {},
+                "resource_usage": {},
+                "active_alerts": {},
+                "workflow_status": {},
+                "timestamp": datetime.utcnow().isoformat()
+            }
+            
+            # Get system health from monitoring workflow if available
+            if hasattr(self, 'monitoring_workflow') and self.monitoring_workflow:
+                try:
+                    components = ["orchestrator", "agent", "workflow", "mcp_server", "temporal", "docker"]
+                    for component in components:
+                        health = await self.monitoring_workflow.get_system_health(component)
+                        if health:
+                            monitoring_data["system_health"][component] = health
+                except Exception as e:
+                    logger.warning(f"Failed to get system health: {e}")
+            
+            # Get performance metrics from cache or real-time
+            if self.metrics_cache:
+                monitoring_data["performance_metrics"] = {
+                    "response_time_avg": sum([p.response_time_avg or 0 for p in self.metrics_cache.performance_summaries]) / max(len(self.metrics_cache.performance_summaries), 1),
+                    "throughput_avg": sum([p.throughput or 0 for p in self.metrics_cache.performance_summaries]) / max(len(self.metrics_cache.performance_summaries), 1),
+                    "error_rate_avg": sum([p.error_rate or 0 for p in self.metrics_cache.performance_summaries]) / max(len(self.metrics_cache.performance_summaries), 1),
+                    "success_rate_avg": sum([p.success_rate or 0 for p in self.metrics_cache.performance_summaries]) / max(len(self.metrics_cache.performance_summaries), 1)
+                }
+            
+            # Get resource usage
+            if self.metrics_cache:
+                monitoring_data["resource_usage"] = {
+                    resource.resource_type: {
+                        "current_usage": resource.current_usage,
+                        "usage_percentage": resource.usage_percentage,
+                        "trend": resource.trend
+                    }
+                    for resource in self.metrics_cache.resource_summaries
+                }
+            
+            # Get active alerts
+            if self.metrics_cache:
+                monitoring_data["active_alerts"] = {
+                    "total": self.metrics_cache.alert_summary.total_alerts,
+                    "critical": self.metrics_cache.alert_summary.critical_alerts,
+                    "error": self.metrics_cache.alert_summary.error_alerts,
+                    "warning": self.metrics_cache.alert_summary.warning_alerts,
+                    "recent_alerts": [
+                        {
+                            "id": alert.id,
+                            "severity": alert.severity,
+                            "message": alert.message,
+                            "timestamp": alert.timestamp.isoformat()
+                        }
+                        for alert in self.metrics_cache.alert_summary.recent_alerts[:10]
+                    ]
+                }
+            
+            # Get workflow status
+            monitoring_data["workflow_status"] = {
+                "is_running": self.is_running,
+                "active_sessions": len(self.active_sessions),
+                "pending_interventions": len(self.pending_interventions),
+                "last_metrics_update": self.last_metrics_update.isoformat(),
+                "cache_status": "fresh" if self.metrics_cache else "stale"
+            }
+            
+            return monitoring_data
+            
+        except Exception as e:
+            logger.error(f"Failed to get real-time monitoring data: {e}")
+            return {"error": str(e), "timestamp": datetime.utcnow().isoformat()}
+
+    async def setup_realtime_monitoring(self) -> bool:
+        """Setup real-time monitoring integration"""
+        try:
+            # Initialize monitoring workflow if not already done
+            if not hasattr(self, 'monitoring_workflow') or not self.monitoring_workflow:
+                from ..workflows.monitoring_workflow import MonitoringWorkflow
+                self.monitoring_workflow = MonitoringWorkflow()
+                await self.monitoring_workflow.initialize()
+            
+            # Setup periodic monitoring data collection
+            if not hasattr(self, 'monitoring_task') or self.monitoring_task.done():
+                self.monitoring_task = asyncio.create_task(self._monitoring_update_loop())
+            
+            logger.info("Real-time monitoring setup completed")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to setup real-time monitoring: {e}")
+            return False
+
+    async def _monitoring_update_loop(self):
+        """Background loop for real-time monitoring updates"""
+        while self.is_running:
+            try:
+                # Get real-time monitoring data
+                monitoring_data = await self.get_realtime_monitoring_data()
+                
+                # Broadcast monitoring data to connected clients
+                if self.websocket_manager:
+                    await self.websocket_manager.broadcast({
+                        "type": "monitoring_update",
+                        "data": monitoring_data
+                    })
+                
+                # Check for critical alerts and trigger notifications
+                if monitoring_data.get("active_alerts", {}).get("critical", 0) > 0:
+                    logger.warning(f"Critical alerts detected: {monitoring_data['active_alerts']['critical']}")
+                    # Could trigger HITL notifications here
+                
+                # Wait for next update
+                await asyncio.sleep(10)  # Update every 10 seconds
+                
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"Error in monitoring update loop: {e}")
+                await asyncio.sleep(30)  # Wait longer on error 

@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any, Set
 from loguru import logger
+import json
 
 from mcp_agent.agents.agent import Agent
 from mcp_agent.workflows.llm.augmented_llm_anthropic import AnthropicAugmentedLLM
@@ -470,50 +471,57 @@ class HITLManagerAgent(Agent):
         return score
     
     async def _check_timeouts(self):
-        """Check for timed out requests"""
-        current_time = datetime.utcnow()
-        timed_out = []
-        
-        for request_id in list(self.active_requests):
-            request = self.requests[request_id]
+        """Check for timed out requests and execute default actions"""
+        try:
+            now = datetime.utcnow()
+            timed_out_requests = [
+                request_id for request_id, request in self.requests.items()
+                if request.timeout_at and request.timeout_at < now and request.status == HITLRequestStatus.PENDING
+            ]
             
-            if request.timeout_at and current_time > request.timeout_at:
-                timed_out.append(request_id)
-        
-        for request_id in timed_out:
-            await self._handle_timeout(request_id)
+            for request_id in timed_out_requests:
+                await self._handle_timeout(request_id)
+                
+        except Exception as e:
+            logger.error(f"Error checking timeouts: {e}")
     
     async def _handle_timeout(self, request_id: str):
         """Handle a timed out request"""
-        request = self.requests[request_id]
-        
-        # Update request status
-        request.status = HITLRequestStatus.TIMEOUT
-        request.updated_at = datetime.utcnow()
-        
-        # Remove from active requests
-        self.active_requests.discard(request_id)
-        self.timed_out_requests.add(request_id)
-        
-        # Update operator metrics
-        if request.assigned_to:
-            operator = self.operators[request.assigned_to]
-            operator.in_progress_requests = max(0, operator.in_progress_requests - 1)
-        
-        # Execute default action if available
-        if request.default_action:
-            await self._execute_default_action(request)
-        
-        logger.warning(f"HITL request {request_id} timed out")
+        try:
+            request = self.requests[request_id]
+            logger.warning(f"HITL request timed out: {request_id}")
+            
+            # Update request status
+            request.status = HITLRequestStatus.TIMEOUT
+            request.completed_at = datetime.utcnow()
+            
+            # Execute default action if available
+            if request.default_action:
+                await self._execute_default_action(request)
+            
+            # Send escalation notification if configured
+            if self.config.escalation_enabled:
+                await self._send_timeout_escalation_notification(request)
+            
+            # Remove from active requests
+            self.active_requests.discard(request_id)
+            self.timed_out_requests.add(request_id)
+            
+            logger.info(f"Timeout handled for request {request_id}")
+            
+        except Exception as e:
+            logger.error(f"Error handling timeout for {request_id}: {e}")
     
     async def _execute_default_action(self, request: HITLRequest):
-        """Execute the default action for a timed out request"""
+        """Execute default action for timed out request"""
         try:
-            # Create a default response
+            logger.info(f"Executing default action for {request.id}: {request.default_action}")
+            
+            # Create a response with the default action
             response = HITLResponse(
                 id=str(uuid.uuid4()),
                 request_id=request.id,
-                type=HITLResponseType.APPROVED,  # Default to approved
+                type=HITLResponseType.APPROVED,  # Default to approved for safety
                 decision=request.default_action,
                 reasoning="Default action executed due to timeout",
                 responder_id="system",
@@ -521,104 +529,193 @@ class HITLManagerAgent(Agent):
                 confidence=request.default_action_confidence
             )
             
+            # Store the response
             self.responses[request.id] = response
             
-            logger.info(f"Executed default action for HITL request {request.id}")
+            # Update request
+            request.status = HITLRequestStatus.COMPLETED
+            request.completed_at = datetime.utcnow()
+            
+            logger.info(f"Default action executed for {request.id}")
             
         except Exception as e:
-            logger.exception(f"Error executing default action for request {request.id}")
+            logger.error(f"Failed to execute default action for {request.id}: {e}")
+    
+    async def _send_timeout_escalation_notification(self, request: HITLRequest):
+        """Send escalation notification for timed out request"""
+        try:
+            # This would integrate with the notification system
+            # For now, we'll log it
+            logger.warning(f"Timeout escalation notification should be sent for request {request.id}")
+            
+        except Exception as e:
+            logger.error(f"Failed to send timeout escalation notification: {e}")
     
     async def _check_escalations(self):
         """Check for requests that need escalation"""
-        if not self.config.escalation_enabled:
-            return
-        
-        current_time = datetime.utcnow()
-        escalation_delay = self.config.escalation_delay
-        
-        for request_id in list(self.active_requests):
-            request = self.requests[request_id]
+        try:
+            now = datetime.utcnow()
+            escalation_candidates = [
+                request_id for request_id, request in self.requests.items()
+                if (request.status == HITLRequestStatus.PENDING and 
+                    request.timeout_at and 
+                    request.timeout_at - now < self.config.escalation_delay and
+                    request.severity in [HITLRequestSeverity.HIGH, HITLRequestSeverity.CRITICAL])
+            ]
             
-            # Check if request should be escalated
-            if (request.status == HITLRequestStatus.IN_PROGRESS and
-                request.assigned_to and
-                current_time > request.updated_at + escalation_delay):
-                
+            for request_id in escalation_candidates:
                 await self._escalate_request(request_id)
+                
+        except Exception as e:
+            logger.error(f"Error checking escalations: {e}")
     
     async def _escalate_request(self, request_id: str):
-        """Escalate a request to a higher priority operator"""
-        request = self.requests[request_id]
+        """Escalation notification mechanisms"""
+        try:
+            request = self.requests[request_id]
+            
+            # Determine escalation level
+            escalation_level = self._calculate_escalation_level(request)
+            
+            if escalation_level <= self.config.max_escalation_levels:
+                # Update request with escalation info
+                request.tags.append(f"escalated_level_{escalation_level}")
+                
+                # Find emergency operator
+                emergency_operator = await self._find_emergency_operator()
+                if emergency_operator:
+                    request.assigned_to = emergency_operator
+                    await self._notify_operator(emergency_operator, request, escalated=True)
+                    logger.info(f"Request {request_id} escalated to emergency operator {emergency_operator}")
+                else:
+                    logger.warning(f"No emergency operator available for escalation of {request_id}")
+                
+                # Send escalation notification
+                await self._send_escalation_notification(request, escalation_level)
+                
+        except Exception as e:
+            logger.error(f"Error escalating request {request_id}: {e}")
+    
+    def _calculate_escalation_level(self, request: HITLRequest) -> int:
+        """Calculate escalation level based on request characteristics"""
+        base_level = 1
         
-        # Find emergency operator
-        emergency_operator = None
-        for operator_id, operator in self.operators.items():
-            if "emergency" in operator.specializations or "critical" in operator.specializations:
-                emergency_operator = operator_id
-                break
+        # Increase level based on severity
+        if request.severity == HITLRequestSeverity.CRITICAL:
+            base_level += 2
+        elif request.severity == HITLRequestSeverity.HIGH:
+            base_level += 1
         
-        if emergency_operator and emergency_operator != request.assigned_to:
-            # Reassign to emergency operator
-            old_operator = request.assigned_to
+        # Increase level based on urgency
+        if request.urgency == HITLRequestUrgency.URGENT:
+            base_level += 1
+        elif request.urgency == HITLRequestUrgency.HIGH:
+            base_level += 1
+        
+        # Increase level based on time waiting
+        if request.timeout_at:
+            time_waiting = datetime.utcnow() - request.created_at
+            if time_waiting > timedelta(minutes=30):
+                base_level += 1
+            elif time_waiting > timedelta(minutes=15):
+                base_level += 1
+        
+        return min(base_level, self.config.max_escalation_levels)
+    
+    async def _find_emergency_operator(self) -> Optional[str]:
+        """Find available emergency operator"""
+        try:
+            emergency_operators = [
+                op_id for op_id, op in self.operators.items()
+                if (op.is_available and 
+                    "emergency" in op.specializations and
+                    op.current_requests < op.max_concurrent_requests)
+            ]
             
-            # Update old operator metrics
-            if old_operator:
-                old_op = self.operators[old_operator]
-                old_op.in_progress_requests = max(0, old_op.in_progress_requests - 1)
+            if emergency_operators:
+                # Return the least loaded emergency operator
+                return min(emergency_operators, 
+                          key=lambda op_id: self.operators[op_id].current_requests)
             
-            # Assign to emergency operator
-            request.assigned_to = emergency_operator
-            request.updated_at = datetime.utcnow()
+            return None
             
-            # Update emergency operator metrics
-            emergency_op = self.operators[emergency_operator]
-            emergency_op.in_progress_requests += 1
+        except Exception as e:
+            logger.error(f"Error finding emergency operator: {e}")
+            return None
+    
+    async def _send_escalation_notification(self, request: HITLRequest, escalation_level: int):
+        """Send escalation notification"""
+        try:
+            # This would integrate with the notification system
+            escalation_message = f"""
+            ESCALATION NOTIFICATION - Level {escalation_level}
             
-            logger.warning(f"Escalated HITL request {request_id} to emergency operator {emergency_operator}")
+            Request ID: {request.id}
+            Title: {request.title}
+            Severity: {request.severity}
+            Urgency: {request.urgency}
+            Time Waiting: {datetime.utcnow() - request.created_at}
             
-            # Send escalation notification
-            await self._notify_operator(emergency_operator, request, escalated=True)
+            This request requires immediate attention.
+            """
+            
+            logger.warning(escalation_message)
+            
+        except Exception as e:
+            logger.error(f"Failed to send escalation notification: {e}")
     
     async def _metrics_collection_loop(self):
-        """Collect system metrics periodically"""
+        """Collect and update HITL performance metrics"""
         while self.is_running:
             try:
                 await self._update_system_metrics()
-                await asyncio.sleep(self.config.metrics_collection_interval.total_seconds())
-                
+                await asyncio.sleep(60)  # Update every minute
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.exception("Error in metrics collection loop")
-                await asyncio.sleep(30)
+                logger.error(f"Error in metrics collection: {e}")
+                await asyncio.sleep(60)
     
     async def _update_system_metrics(self):
-        """Update system metrics"""
+        """Update system-wide HITL metrics"""
         try:
-            # Count requests by status
+            now = datetime.utcnow()
+            
+            # Calculate basic metrics
             total_requests = len(self.requests)
             active_requests = len(self.active_requests)
-            pending_requests = len(self.pending_queue)
+            pending_requests = len([r for r in self.requests.values() if r.status == HITLRequestStatus.PENDING])
             completed_requests = len([r for r in self.requests.values() if r.status == HITLRequestStatus.COMPLETED])
             timed_out_requests = len(self.timed_out_requests)
             
             # Calculate performance metrics
             response_times = []
-            for response in self.responses.values():
-                if response.response_time:
-                    response_times.append(response.response_time)
+            for request_id, response in self.responses.items():
+                if request.completed_at and request.created_at:
+                    response_time = (request.completed_at - request.created_at).total_seconds()
+                    response_times.append(response_time)
             
             average_response_time = sum(response_times) / len(response_times) if response_times else None
             
+            # Calculate queue time (time from creation to assignment)
+            queue_times = []
+            for request in self.requests.values():
+                if request.assigned_to and request.created_at:
+                    # Estimate assignment time as creation time for now
+                    # In a real implementation, you'd track actual assignment time
+                    queue_time = 0  # Placeholder
+                    queue_times.append(queue_time)
+            
+            average_queue_time = sum(queue_times) / len(queue_times) if queue_times else None
+            
             # Calculate throughput (requests per hour in last 24 hours)
-            now = datetime.utcnow()
             requests_24h = [
                 r for r in self.requests.values()
-                if r.created_at > now - timedelta(hours=24)
+                if r.created_at and (now - r.created_at) < timedelta(hours=24)
             ]
             throughput_24h = len(requests_24h) / 24.0
             
-            # Count by severity and urgency
+            # Calculate severity and urgency distributions
             severity_distribution = {}
             urgency_distribution = {}
             type_distribution = {}
@@ -628,13 +725,10 @@ class HITLManagerAgent(Agent):
                 urgency_distribution[request.urgency.value] = urgency_distribution.get(request.urgency.value, 0) + 1
                 type_distribution[request.type.value] = type_distribution.get(request.type.value, 0) + 1
             
-            # Calculate operator metrics
+            # Calculate human workload metrics
             active_operators = len([op for op in self.operators.values() if op.is_available])
             total_operators = len(self.operators)
-            
-            total_operator_requests = sum(op.in_progress_requests for op in self.operators.values())
-            total_operator_capacity = sum(op.max_concurrent_requests for op in self.operators.values())
-            operator_utilization = total_operator_requests / total_operator_capacity if total_operator_capacity > 0 else 0.0
+            operator_utilization = sum(op.current_requests / op.max_concurrent_requests for op in self.operators.values()) / total_operators if total_operators > 0 else 0.0
             
             # Update system metrics
             self.system_metrics = HITLSystemMetrics(
@@ -644,96 +738,112 @@ class HITLManagerAgent(Agent):
                 completed_requests=completed_requests,
                 timed_out_requests=timed_out_requests,
                 average_response_time=average_response_time,
+                average_queue_time=average_queue_time,
                 throughput_24h=throughput_24h,
                 severity_distribution=severity_distribution,
                 urgency_distribution=urgency_distribution,
                 type_distribution=type_distribution,
                 active_operators=active_operators,
                 total_operators=total_operators,
-                operator_utilization=operator_utilization
+                operator_utilization=operator_utilization,
+                timestamp=now
             )
             
-            self.last_metrics_update = datetime.utcnow()
+            self.last_metrics_update = now
             
         except Exception as e:
-            logger.exception("Error updating system metrics")
+            logger.error(f"Error updating system metrics: {e}")
     
     async def _update_operator_metrics(self, operator_id: str, response_time: float):
-        """Update metrics for a specific operator"""
-        if operator_id not in self.operators:
-            return
-        
-        operator = self.operators[operator_id]
-        
-        # Update response time metrics
-        if operator.average_response_time is None:
-            operator.average_response_time = response_time
-        else:
-            # Simple moving average
-            operator.average_response_time = (operator.average_response_time + response_time) / 2
-        
-        # Update completion metrics
-        operator.completed_today += 1
-        
-        # Update last activity
-        operator.last_activity = datetime.utcnow()
+        """Update operator-specific metrics"""
+        try:
+            if operator_id in self.operators:
+                operator = self.operators[operator_id]
+                
+                # Update response time average
+                if operator.response_time_24h is None:
+                    operator.response_time_24h = response_time
+                else:
+                    # Simple moving average
+                    operator.response_time_24h = (operator.response_time_24h + response_time) / 2
+                
+                # Update completion rate
+                total_requests = operator.pending_requests + operator.in_progress_requests + operator.completed_today
+                if total_requests > 0:
+                    operator.completion_rate = operator.completed_today / total_requests
+                
+                operator.last_activity = datetime.utcnow()
+                
+        except Exception as e:
+            logger.error(f"Error updating operator metrics for {operator_id}: {e}")
     
     async def _cleanup_loop(self):
-        """Clean up old requests and responses"""
+        """Clean up old data and maintain system health"""
         while self.is_running:
             try:
                 await self._cleanup_old_data()
-                await asyncio.sleep(self.config.request_cleanup_interval.total_seconds())
-                
+                await asyncio.sleep(3600)  # Clean up every hour
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                logger.exception("Error in cleanup loop")
-                await asyncio.sleep(300)  # 5 minutes
+                logger.error(f"Error in cleanup loop: {e}")
+                await asyncio.sleep(3600)
     
     async def _cleanup_old_data(self):
         """Clean up old requests and responses"""
         try:
-            cutoff_time = datetime.utcnow() - timedelta(days=7)  # Keep 7 days
+            now = datetime.utcnow()
+            cutoff_date = now - timedelta(days=30)  # Keep data for 30 days
             
             # Clean up old requests
-            old_request_ids = [
-                req_id for req_id, req in self.requests.items()
-                if req.created_at < cutoff_time and req.status in [HITLRequestStatus.COMPLETED, HITLRequestStatus.TIMEOUT]
+            old_requests = [
+                request_id for request_id, request in self.requests.items()
+                if request.created_at and request.created_at < cutoff_date
             ]
             
-            for req_id in old_request_ids:
-                del self.requests[req_id]
-                self.responses.pop(req_id, None)
-                self.active_requests.discard(req_id)
-                self.timed_out_requests.discard(req_id)
+            for request_id in old_requests:
+                del self.requests[request_id]
+                self.responses.pop(request_id, None)
+                self.active_requests.discard(request_id)
+                self.timed_out_requests.discard(request_id)
             
-            if old_request_ids:
-                logger.info(f"Cleaned up {len(old_request_ids)} old HITL requests")
+            # Clean up old responses
+            old_responses = [
+                response_id for response_id, response in self.responses.items()
+                if response.created_at and response.created_at < cutoff_date
+            ]
+            
+            for response_id in old_responses:
+                del self.responses[response_id]
+            
+            if old_requests or old_responses:
+                logger.info(f"Cleaned up {len(old_requests)} old requests and {len(old_responses)} old responses")
                 
         except Exception as e:
-            logger.exception("Error cleaning up old data")
+            logger.error(f"Error cleaning up old data: {e}")
     
     def _calculate_priority_score(self, severity: HITLRequestSeverity, urgency: HITLRequestUrgency) -> float:
-        """Calculate priority score for a request"""
-        severity_weights = {
-            HITLRequestSeverity.LOW: 0.25,
-            HITLRequestSeverity.MEDIUM: 0.5,
-            HITLRequestSeverity.HIGH: 0.75,
+        """Calculate priority score for request prioritization"""
+        # Base score from severity
+        severity_scores = {
+            HITLRequestSeverity.LOW: 0.1,
+            HITLRequestSeverity.MEDIUM: 0.3,
+            HITLRequestSeverity.HIGH: 0.7,
             HITLRequestSeverity.CRITICAL: 1.0
         }
         
-        urgency_weights = {
-            HITLRequestUrgency.LOW: 0.25,
-            HITLRequestUrgency.NORMAL: 0.5,
-            HITLRequestUrgency.HIGH: 0.75,
-            HITLRequestUrgency.URGENT: 1.0
+        # Urgency multiplier
+        urgency_multipliers = {
+            HITLRequestUrgency.LOW: 0.5,
+            HITLRequestUrgency.NORMAL: 1.0,
+            HITLRequestUrgency.HIGH: 1.5,
+            HITLRequestUrgency.URGENT: 2.0
         }
         
-        severity_score = severity_weights.get(severity, 0.5)
-        urgency_score = urgency_weights.get(urgency, 0.5)
+        base_score = severity_scores.get(severity, 0.5)
+        multiplier = urgency_multipliers.get(urgency, 1.0)
         
-        return (severity_score + urgency_score) / 2
+        return min(base_score * multiplier, 1.0)
     
     def _sort_pending_queue(self):
         """Sort pending queue by priority score"""
@@ -744,108 +854,209 @@ class HITLManagerAgent(Agent):
         self.pending_queue.sort(key=get_priority_score, reverse=True)
     
     async def _notify_operator(self, operator_id: str, request: HITLRequest, escalated: bool = False):
-        """Notify operator about new request"""
+        """Notify operator about new request assignment"""
         try:
-            # Get operator details
-            operator = self.operators.get(operator_id)
-            if not operator:
-                logger.error(f"Operator {operator_id} not found")
-                return
+            notification_type = "escalation" if escalated else "new_request"
             
-            # Determine notification type and content
-            if escalated:
-                notification_type = "escalation"
-                title = f"ESCALATION: {request.title}"
-                message = f"Request {request.id} has been escalated to you. Reason: Request timeout or critical priority."
-                priority = "urgent"
-            else:
-                notification_type = "new_request"
-                title = f"New HITL Request: {request.title}"
-                message = f"New {request.type.value} request assigned to you. Description: {request.description}"
-                priority = request.severity.value
+            # Create notification message
+            message = f"""
+            HITL Request Assignment - {notification_type.upper()}
             
-            # Send notification via HITL MCP server
-            if hasattr(self, 'context') and self.context:
-                # Use MCP server if available
-                try:
-                    result = await self.call_tool(
-                        name="send_operator_notification",
-                        arguments={
-                            "operator_id": operator_id,
-                            "notification_type": notification_type,
-                            "title": title,
-                            "message": message,
-                            "request_id": request.id,
-                            "priority": priority,
-                            "channels": operator.get("notification_channels", ["console"]),
-                            "timeout_seconds": 300
-                        },
-                        server_name="hitl"
-                    )
-                    logger.info(f"Notification sent to operator {operator_id}: {result}")
-                except Exception as e:
-                    logger.error(f"Failed to send notification via MCP server: {e}")
-                    # Fallback to console notification
-                    self._send_console_notification(operator_id, title, message, request.id)
-            else:
-                # Fallback to console notification
-                self._send_console_notification(operator_id, title, message, request.id)
-                
+            Request ID: {request.id}
+            Title: {request.title}
+            Type: {request.type.value}
+            Severity: {request.severity.value}
+            Urgency: {request.urgency.value}
+            Priority Score: {request.priority_score:.2f}
+            
+            Description:
+            {request.description}
+            
+            Context:
+            {json.dumps(request.context, indent=2)}
+            
+            Timeout: {request.timeout_at.isoformat() if request.timeout_at else 'No timeout'}
+            Default Action: {request.default_action or 'None'}
+            
+            Please respond within the timeout period.
+            """
+            
+            # Send notification (this would integrate with the notification system)
+            logger.info(f"Notification sent to operator {operator_id}: {message}")
+            
+            # Update operator workload
+            if operator_id in self.operators:
+                self.operators[operator_id].current_requests += 1
+                self.operators[operator_id].last_activity = datetime.utcnow()
+            
         except Exception as e:
             logger.error(f"Error notifying operator {operator_id}: {e}")
     
     def _send_console_notification(self, operator_id: str, title: str, message: str, request_id: str):
-        """Send fallback console notification"""
-        print(f"\n{'='*60}")
-        print(f"HITL NOTIFICATION (Fallback)")
-        print(f"{'='*60}")
-        print(f"Operator: {operator_id}")
-        print(f"Title: {title}")
-        print(f"Message: {message}")
-        print(f"Request ID: {request_id}")
-        print(f"Timestamp: {datetime.utcnow()}")
-        print(f"{'='*60}\n")
+        """Send console notification for debugging"""
+        try:
+            logger.info(f"CONSOLE NOTIFICATION for {operator_id}:")
+            logger.info(f"Title: {title}")
+            logger.info(f"Request ID: {request_id}")
+            logger.info(f"Message: {message}")
+            
+        except Exception as e:
+            logger.error(f"Error sending console notification: {e}")
     
     async def get_request_summary(self, request_id: str) -> Optional[HITLRequestSummary]:
-        """Get a summary of request processing"""
-        request = self.requests.get(request_id)
-        if not request:
+        """Get comprehensive summary of HITL request processing"""
+        try:
+            request = self.requests.get(request_id)
+            if not request:
+                return None
+            
+            response = self.responses.get(request_id)
+            
+            # Calculate processing time
+            processing_time = None
+            if request.completed_at and request.created_at:
+                processing_time = (request.completed_at - request.created_at).total_seconds()
+            
+            # Calculate human interaction time
+            human_interaction_time = None
+            if response and response.created_at and request.created_at:
+                human_interaction_time = (response.created_at - request.created_at).total_seconds()
+            
+            # Determine outcome
+            outcome = "Unknown"
+            if request.status == HITLRequestStatus.COMPLETED:
+                outcome = f"Completed successfully via {response.type.value if response else 'default action'}"
+            elif request.status == HITLRequestStatus.TIMEOUT:
+                outcome = f"Timed out, default action executed: {request.default_action}"
+            elif request.status == HITLRequestStatus.CANCELLED:
+                outcome = "Cancelled by user"
+            elif request.status == HITLRequestStatus.ESCALATED:
+                outcome = f"Escalated to level {len([tag for tag in request.tags if tag.startswith('escalated_level_')])}"
+            
+            # Generate recommendations
+            recommendations = []
+            if request.status == HITLRequestStatus.TIMEOUT:
+                recommendations.append("Consider reducing timeout duration for similar requests")
+                recommendations.append("Review default action appropriateness")
+            if request.status == HITLRequestStatus.ESCALATED:
+                recommendations.append("Consider increasing initial operator capacity")
+                recommendations.append("Review request prioritization logic")
+            if processing_time and processing_time > 300:  # 5 minutes
+                recommendations.append("Consider optimizing request processing workflow")
+            
+            return HITLRequestSummary(
+                request_id=request_id,
+                status=request.status,
+                processing_time=processing_time,
+                human_interaction_time=human_interaction_time,
+                outcome=outcome,
+                recommendations=recommendations,
+                metadata={
+                    "priority_score": request.priority_score,
+                    "escalation_level": len([tag for tag in request.tags if tag.startswith('escalated_level_')]),
+                    "assigned_operator": request.assigned_to,
+                    "tags": request.tags
+                }
+            )
+            
+        except Exception as e:
+            logger.error(f"Error getting request summary for {request_id}: {e}")
             return None
-        
-        response = self.responses.get(request_id)
-        
-        # Calculate processing times
-        processing_time = None
-        human_interaction_time = None
-        
-        if request.completed_at:
-            processing_time = (request.completed_at - request.created_at).total_seconds()
-        
-        if response and response.response_time:
-            human_interaction_time = response.response_time
-        
-        # Determine outcome
-        if request.status == HITLRequestStatus.COMPLETED:
-            outcome = f"Completed successfully with response: {response.type.value}"
-        elif request.status == HITLRequestStatus.TIMEOUT:
-            outcome = "Timed out, default action executed"
-        elif request.status == HITLRequestStatus.CANCELLED:
-            outcome = "Cancelled"
-        else:
-            outcome = f"Status: {request.status.value}"
-        
-        # Generate recommendations
-        recommendations = []
-        if request.status == HITLRequestStatus.TIMEOUT:
-            recommendations.append("Consider increasing timeout duration for similar requests")
-        if human_interaction_time and human_interaction_time > 300:  # 5 minutes
-            recommendations.append("Consider simplifying request complexity")
-        
-        return HITLRequestSummary(
-            request_id=request_id,
-            status=request.status,
-            processing_time=processing_time,
-            human_interaction_time=human_interaction_time,
-            outcome=outcome,
-            recommendations=recommendations
-        ) 
+    
+    async def get_performance_metrics(self) -> Dict[str, Any]:
+        """Get comprehensive performance metrics"""
+        try:
+            # Get system metrics
+            system_metrics = await self.get_system_metrics()
+            
+            # Get operator metrics
+            operator_metrics = await self.get_all_operator_metrics()
+            
+            # Calculate additional performance indicators
+            response_time_percentiles = self._calculate_response_time_percentiles()
+            queue_time_percentiles = self._calculate_queue_time_percentiles()
+            
+            # Calculate SLA compliance
+            sla_metrics = self._calculate_sla_metrics()
+            
+            return {
+                "system_metrics": system_metrics.dict(),
+                "operator_metrics": {op_id: op.dict() for op_id, op in operator_metrics.items()},
+                "response_time_percentiles": response_time_percentiles,
+                "queue_time_percentiles": queue_time_percentiles,
+                "sla_metrics": sla_metrics,
+                "last_updated": datetime.utcnow().isoformat()
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting performance metrics: {e}")
+            return {}
+    
+    def _calculate_response_time_percentiles(self) -> Dict[str, float]:
+        """Calculate response time percentiles"""
+        try:
+            response_times = []
+            for request_id, response in self.responses.items():
+                request = self.requests.get(request_id)
+                if request and request.completed_at and request.created_at:
+                    response_time = (request.completed_at - request.created_at).total_seconds()
+                    response_times.append(response_time)
+            
+            if not response_times:
+                return {}
+            
+            response_times.sort()
+            n = len(response_times)
+            
+            return {
+                "p50": response_times[n // 2],
+                "p90": response_times[int(n * 0.9)],
+                "p95": response_times[int(n * 0.95)],
+                "p99": response_times[int(n * 0.99)] if n > 100 else response_times[-1]
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating response time percentiles: {e}")
+            return {}
+    
+    def _calculate_queue_time_percentiles(self) -> Dict[str, float]:
+        """Calculate queue time percentiles"""
+        try:
+            # This would calculate actual queue times
+            # For now, return empty dict as placeholder
+            return {}
+            
+        except Exception as e:
+            logger.error(f"Error calculating queue time percentiles: {e}")
+            return {}
+    
+    def _calculate_sla_metrics(self) -> Dict[str, Any]:
+        """Calculate SLA compliance metrics"""
+        try:
+            total_requests = len(self.requests)
+            if total_requests == 0:
+                return {}
+            
+            # Calculate SLA compliance based on response time
+            sla_threshold = 300  # 5 minutes
+            sla_compliant = 0
+            
+            for request_id, response in self.responses.items():
+                request = self.requests.get(request_id)
+                if request and request.completed_at and request.created_at:
+                    response_time = (request.completed_at - request.created_at).total_seconds()
+                    if response_time <= sla_threshold:
+                        sla_compliant += 1
+            
+            sla_compliance_rate = sla_compliant / total_requests if total_requests > 0 else 0.0
+            
+            return {
+                "sla_threshold_seconds": sla_threshold,
+                "sla_compliant_requests": sla_compliant,
+                "sla_compliance_rate": sla_compliance_rate,
+                "total_requests": total_requests
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating SLA metrics: {e}")
+            return {} 

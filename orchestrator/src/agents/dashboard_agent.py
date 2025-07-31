@@ -43,9 +43,10 @@ class DashboardAgent:
     and provides a comprehensive view for human overseers.
     """
     
-    def __init__(self, project_id: str, config: DashboardConfig):
+    def __init__(self, project_id: str, config: DashboardConfig, dashboard_workflow=None):
         self.project_id = project_id
         self.config = config
+        self.dashboard_workflow = dashboard_workflow
         self.state = DashboardState(
             config=config,
             metrics=DashboardMetrics(
@@ -291,19 +292,31 @@ class DashboardAgent:
     async def _update_interventions(self):
         """Update recent interventions"""
         try:
-            # This would typically come from a database or storage system
-            # For now, we'll use a placeholder
-            recent_interventions = []
-            
-            # TODO: Implement intervention storage and retrieval
-            # interventions = await self.intervention_storage.get_recent_interventions(
-            #     self.config.max_interventions_display
-            # )
+            # Get recent interventions from the dashboard workflow
+            if hasattr(self, 'dashboard_workflow') and self.dashboard_workflow:
+                # Get both pending and completed interventions
+                pending_interventions = await self.dashboard_workflow.get_pending_interventions()
+                completed_interventions = await self.dashboard_workflow.get_completed_interventions(
+                    self.config.max_interventions_display
+                )
+                
+                # Combine and sort by requested_at (most recent first)
+                all_interventions = pending_interventions + completed_interventions
+                all_interventions.sort(key=lambda x: x.requested_at, reverse=True)
+                
+                # Take only the most recent ones up to the display limit
+                recent_interventions = all_interventions[:self.config.max_interventions_display]
+            else:
+                # Fallback to empty list if no workflow connection
+                recent_interventions = []
             
             self.state.metrics.recent_interventions = recent_interventions
             
         except Exception as e:
             logger.error(f"Failed to update interventions: {e}")
+            # Keep existing interventions on error
+            if not hasattr(self.state.metrics, 'recent_interventions'):
+                self.state.metrics.recent_interventions = []
     
     async def _update_system_health(self):
         """Update system health information"""

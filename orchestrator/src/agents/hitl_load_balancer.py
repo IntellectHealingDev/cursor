@@ -563,33 +563,385 @@ class HITLLoadBalancerAgent(Agent):
             logger.info(f"Operator {operator_id} availability set to {is_available}")
     
     async def get_load_balancing_recommendations(self) -> List[str]:
-        """Get recommendations for load balancing optimization"""
+        """Get load balancing recommendations based on current state"""
+        try:
+            recommendations = []
+            
+            # Check for overloaded operators
+            overloaded_operators = [
+                op_id for op_id, op in self.operators.items()
+                if op.workload_score > self.overload_threshold
+            ]
+            
+            if overloaded_operators:
+                recommendations.append(f"Operators {overloaded_operators} are overloaded. Consider redistributing workload.")
+            
+            # Check for underutilized operators
+            underutilized_operators = [
+                op_id for op_id, op in self.operators.items()
+                if op.workload_score < self.underload_threshold and op.is_available
+            ]
+            
+            if underutilized_operators:
+                recommendations.append(f"Operators {underutilized_operators} are underutilized. Consider assigning more requests.")
+            
+            # Check strategy effectiveness
+            if self.metrics.strategy_effectiveness:
+                best_strategy = max(self.metrics.strategy_effectiveness.items(), key=lambda x: x[1])
+                recommendations.append(f"Strategy '{best_strategy[0]}' is performing best with {best_strategy[1]:.2f} effectiveness.")
+            
+            # Check for operator availability issues
+            unavailable_operators = [
+                op_id for op_id, op in self.operators.items()
+                if not op.is_available
+            ]
+            
+            if unavailable_operators:
+                recommendations.append(f"Operators {unavailable_operators} are unavailable. Consider activating backup operators.")
+            
+            return recommendations
+            
+        except Exception as e:
+            logger.error(f"Error getting load balancing recommendations: {e}")
+            return []
+    
+    async def get_performance_metrics(self) -> Dict[str, Any]:
+        """Get comprehensive performance metrics for HITL load balancing"""
+        try:
+            # Calculate operator performance metrics
+            operator_performance = {}
+            for op_id, op in self.operators.items():
+                operator_performance[op_id] = {
+                    "workload_score": op.workload_score,
+                    "current_requests": op.current_requests,
+                    "max_requests": op.max_requests,
+                    "utilization_percent": (op.current_requests / op.max_requests * 100) if op.max_requests > 0 else 0,
+                    "is_available": op.is_available,
+                    "response_time_avg": op.response_time_avg,
+                    "completion_rate": op.completion_rate,
+                    "last_activity": op.last_activity.isoformat() if op.last_activity else None,
+                    "specializations": op.specializations
+                }
+            
+            # Calculate distribution metrics
+            total_requests = sum(op.current_requests for op in self.operators.values())
+            distribution_metrics = {
+                "total_active_requests": total_requests,
+                "requests_per_operator": {op_id: op.current_requests for op_id, op in self.operators.items()},
+                "average_requests_per_operator": total_requests / len(self.operators) if self.operators else 0,
+                "operator_count": len(self.operators),
+                "available_operator_count": len([op for op in self.operators.values() if op.is_available])
+            }
+            
+            # Calculate efficiency metrics
+            efficiency_metrics = {
+                "overall_utilization": sum(op.workload_score for op in self.operators.values()) / len(self.operators) if self.operators else 0,
+                "load_balance_score": self._calculate_load_balance_score(),
+                "strategy_effectiveness": self.metrics.strategy_effectiveness,
+                "average_distribution_time": self.metrics.average_distribution_time,
+                "requests_rejected_rate": self.metrics.requests_rejected / max(self.metrics.total_requests_processed, 1)
+            }
+            
+            # Calculate SLA metrics
+            sla_metrics = self._calculate_sla_metrics()
+            
+            return {
+                "operator_performance": operator_performance,
+                "distribution_metrics": distribution_metrics,
+                "efficiency_metrics": efficiency_metrics,
+                "sla_metrics": sla_metrics,
+                "load_balancer_metrics": self.metrics.dict(),
+                "last_optimization": self.last_optimization.isoformat(),
+                "current_strategy": self.strategy.value,
+                "timestamp": datetime.utcnow().isoformat()
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting performance metrics: {e}")
+            return {}
+    
+    def _calculate_load_balance_score(self) -> float:
+        """Calculate how well the load is balanced across operators"""
+        try:
+            if not self.operators:
+                return 0.0
+            
+            workloads = [op.workload_score for op in self.operators.values() if op.is_available]
+            if not workloads:
+                return 0.0
+            
+            # Calculate coefficient of variation (lower is better)
+            mean_workload = sum(workloads) / len(workloads)
+            if mean_workload == 0:
+                return 1.0  # Perfect balance if no workload
+            
+            variance = sum((w - mean_workload) ** 2 for w in workloads) / len(workloads)
+            std_dev = variance ** 0.5
+            cv = std_dev / mean_workload
+            
+            # Convert to a score where 1.0 is perfect balance
+            balance_score = max(0.0, 1.0 - cv)
+            return balance_score
+            
+        except Exception as e:
+            logger.error(f"Error calculating load balance score: {e}")
+            return 0.0
+    
+    def _calculate_sla_metrics(self) -> Dict[str, Any]:
+        """Calculate SLA compliance metrics"""
+        try:
+            # Calculate response time SLA compliance
+            response_times = []
+            for op in self.operators.values():
+                if op.response_time_avg:
+                    response_times.append(op.response_time_avg)
+            
+            if not response_times:
+                return {"sla_compliance_rate": 0.0, "average_response_time": None}
+            
+            sla_threshold = 300  # 5 minutes
+            compliant_operators = len([rt for rt in response_times if rt <= sla_threshold])
+            sla_compliance_rate = compliant_operators / len(response_times)
+            
+            return {
+                "sla_compliance_rate": sla_compliance_rate,
+                "average_response_time": sum(response_times) / len(response_times),
+                "sla_threshold_seconds": sla_threshold,
+                "compliant_operators": compliant_operators,
+                "total_operators": len(response_times)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating SLA metrics: {e}")
+            return {"sla_compliance_rate": 0.0, "average_response_time": None}
+    
+    async def get_optimization_recommendations(self) -> List[Dict[str, Any]]:
+        """Get specific optimization recommendations"""
+        try:
+            recommendations = []
+            
+            # Analyze operator utilization
+            for op_id, op in self.operators.items():
+                if op.workload_score > self.overload_threshold:
+                    recommendations.append({
+                        "type": "overload_warning",
+                        "operator_id": op_id,
+                        "severity": "high",
+                        "message": f"Operator {op_id} is overloaded ({op.workload_score:.2f})",
+                        "suggestion": "Consider redistributing requests or adding capacity",
+                        "impact": "High response times and potential SLA violations"
+                    })
+                
+                elif op.workload_score < self.underload_threshold and op.is_available:
+                    recommendations.append({
+                        "type": "underutilization",
+                        "operator_id": op_id,
+                        "severity": "medium",
+                        "message": f"Operator {op_id} is underutilized ({op.workload_score:.2f})",
+                        "suggestion": "Assign more requests to improve efficiency",
+                        "impact": "Reduced system efficiency"
+                    })
+            
+            # Analyze strategy performance
+            if self.metrics.strategy_effectiveness:
+                best_strategy = max(self.metrics.strategy_effectiveness.items(), key=lambda x: x[1])
+                current_effectiveness = self.metrics.strategy_effectiveness.get(self.strategy.value, 0.0)
+                
+                if best_strategy[0] != self.strategy.value and best_strategy[1] > current_effectiveness * 1.1:
+                    recommendations.append({
+                        "type": "strategy_optimization",
+                        "severity": "medium",
+                        "message": f"Strategy '{best_strategy[0]}' performs {best_strategy[1]/current_effectiveness:.1f}x better than current",
+                        "suggestion": f"Consider switching to {best_strategy[0]} strategy",
+                        "impact": "Improved load distribution efficiency"
+                    })
+            
+            # Analyze response time patterns
+            slow_operators = [
+                op_id for op_id, op in self.operators.items()
+                if op.response_time_avg and op.response_time_avg > 600  # 10 minutes
+            ]
+            
+            if slow_operators:
+                recommendations.append({
+                    "type": "performance_issue",
+                    "severity": "high",
+                    "message": f"Operators {slow_operators} have slow response times",
+                    "suggestion": "Investigate performance issues and consider training or reassignment",
+                    "impact": "SLA violations and poor user experience"
+                })
+            
+            return recommendations
+            
+        except Exception as e:
+            logger.error(f"Error getting optimization recommendations: {e}")
+            return []
+    
+    async def get_workload_forecast(self, hours_ahead: int = 24) -> Dict[str, Any]:
+        """Forecast workload for the next N hours"""
+        try:
+            # Simple forecasting based on historical patterns
+            # In a real implementation, this would use more sophisticated time series analysis
+            
+            current_total_requests = sum(op.current_requests for op in self.operators.values())
+            current_utilization = sum(op.workload_score for op in self.operators.values()) / len(self.operators) if self.operators else 0
+            
+            # Estimate future workload based on current trends
+            # This is a simplified model - real implementation would use historical data
+            forecast_requests = current_total_requests
+            forecast_utilization = current_utilization
+            
+            # Add some variation based on time of day (simplified)
+            hour = datetime.utcnow().hour
+            if 9 <= hour <= 17:  # Business hours
+                forecast_requests *= 1.2
+                forecast_utilization *= 1.1
+            elif 0 <= hour <= 6:  # Off hours
+                forecast_requests *= 0.7
+                forecast_utilization *= 0.8
+            
+            # Calculate capacity requirements
+            total_capacity = sum(op.max_concurrent_requests for op in self.operators.values())
+            capacity_needed = forecast_requests / 0.8  # Assume 80% utilization target
+            
+            return {
+                "current_state": {
+                    "total_requests": current_total_requests,
+                    "utilization": current_utilization,
+                    "capacity": total_capacity
+                },
+                "forecast": {
+                    "hours_ahead": hours_ahead,
+                    "predicted_requests": int(forecast_requests),
+                    "predicted_utilization": forecast_utilization,
+                    "capacity_needed": int(capacity_needed),
+                    "capacity_surplus": int(total_capacity - capacity_needed)
+                },
+                "recommendations": self._generate_forecast_recommendations(
+                    current_total_requests, forecast_requests, total_capacity, capacity_needed
+                )
+            }
+            
+        except Exception as e:
+            logger.error(f"Error generating workload forecast: {e}")
+            return {}
+    
+    def _generate_forecast_recommendations(self, current_requests: int, forecast_requests: float, 
+                                         current_capacity: int, needed_capacity: int) -> List[str]:
+        """Generate recommendations based on workload forecast"""
         recommendations = []
         
-        # Analyze operator utilization
-        avg_utilization = sum(self.metrics.operator_utilization.values()) / len(self.metrics.operator_utilization) if self.metrics.operator_utilization else 0
+        if needed_capacity > current_capacity * 1.2:
+            recommendations.append("Significant capacity increase needed. Consider adding operators or increasing limits.")
+        elif needed_capacity > current_capacity:
+            recommendations.append("Moderate capacity increase recommended.")
+        elif needed_capacity < current_capacity * 0.7:
+            recommendations.append("Excess capacity detected. Consider reducing operator limits or reassigning operators.")
         
-        if avg_utilization > 0.8:
-            recommendations.append("High system utilization detected. Consider adding more operators or increasing capacity.")
+        if forecast_requests > current_requests * 1.5:
+            recommendations.append("Expected workload increase. Prepare for higher request volume.")
+        elif forecast_requests < current_requests * 0.5:
+            recommendations.append("Expected workload decrease. Consider maintenance activities.")
         
-        if avg_utilization < 0.2:
-            recommendations.append("Low system utilization detected. Consider reducing operator capacity or consolidating operators.")
-        
-        # Analyze request distribution
-        if self.request_history:
-            operator_counts = {}
-            for _, operator_id, _ in self.request_history[-100:]:  # Last 100 requests
-                operator_counts[operator_id] = operator_counts.get(operator_id, 0) + 1
+        return recommendations
+    
+    async def get_operator_performance_report(self, operator_id: str) -> Dict[str, Any]:
+        """Get detailed performance report for a specific operator"""
+        try:
+            operator = self.operators.get(operator_id)
+            if not operator:
+                return {"error": f"Operator {operator_id} not found"}
             
-            if operator_counts:
-                max_requests = max(operator_counts.values())
-                min_requests = min(operator_counts.values())
-                
-                if max_requests > min_requests * 2:
-                    recommendations.append("Uneven request distribution detected. Consider adjusting load balancing strategy.")
+            # Calculate performance metrics
+            utilization_percent = (operator.current_requests / operator.max_concurrent_requests * 100) if operator.max_concurrent_requests > 0 else 0
+            
+            # Get recent request history
+            recent_requests = [
+                req for req_id, req in self._get_recent_requests_for_operator(operator_id)
+            ]
+            
+            # Calculate performance trends
+            performance_trends = self._calculate_operator_trends(operator_id)
+            
+            return {
+                "operator_info": {
+                    "id": operator_id,
+                    "name": operator.operator_name,
+                    "specializations": operator.specializations,
+                    "max_concurrent_requests": operator.max_concurrent_requests,
+                    "is_available": operator.is_available
+                },
+                "current_metrics": {
+                    "current_requests": operator.current_requests,
+                    "utilization_percent": utilization_percent,
+                    "workload_score": operator.workload_score,
+                    "response_time_avg": operator.response_time_avg,
+                    "completion_rate": operator.completion_rate,
+                    "last_activity": operator.last_activity.isoformat() if operator.last_activity else None
+                },
+                "recent_activity": {
+                    "recent_requests": len(recent_requests),
+                    "request_types": self._categorize_requests(recent_requests)
+                },
+                "performance_trends": performance_trends,
+                "recommendations": self._generate_operator_recommendations(operator)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error generating operator performance report for {operator_id}: {e}")
+            return {"error": str(e)}
+    
+    def _get_recent_requests_for_operator(self, operator_id: str) -> List[tuple]:
+        """Get recent requests assigned to an operator"""
+        try:
+            # This would query the actual request history
+            # For now, return empty list as placeholder
+            return []
+        except Exception as e:
+            logger.error(f"Error getting recent requests for operator {operator_id}: {e}")
+            return []
+    
+    def _categorize_requests(self, requests: List) -> Dict[str, int]:
+        """Categorize requests by type"""
+        try:
+            categories = {}
+            for request in requests:
+                # This would categorize based on actual request data
+                # For now, return empty dict as placeholder
+                pass
+            return categories
+        except Exception as e:
+            logger.error(f"Error categorizing requests: {e}")
+            return {}
+    
+    def _calculate_operator_trends(self, operator_id: str) -> Dict[str, Any]:
+        """Calculate performance trends for an operator"""
+        try:
+            # This would calculate actual trends from historical data
+            # For now, return placeholder data
+            return {
+                "response_time_trend": "stable",
+                "utilization_trend": "increasing",
+                "completion_rate_trend": "stable"
+            }
+        except Exception as e:
+            logger.error(f"Error calculating trends for operator {operator_id}: {e}")
+            return {}
+    
+    def _generate_operator_recommendations(self, operator: HITLWorkloadMetrics) -> List[str]:
+        """Generate recommendations for operator improvement"""
+        recommendations = []
         
-        # Analyze performance
-        if self.metrics.average_distribution_time and self.metrics.average_distribution_time > 1.0:
-            recommendations.append("High distribution time detected. Consider optimizing load balancing algorithm.")
+        if operator.workload_score > self.overload_threshold:
+            recommendations.append("Consider reducing workload to prevent burnout")
+        
+        if operator.response_time_avg and operator.response_time_avg > 600:
+            recommendations.append("Response time is high - consider additional training or support")
+        
+        if operator.completion_rate < 0.8:
+            recommendations.append("Completion rate is low - review task complexity and provide support")
+        
+        if not operator.last_activity or (datetime.utcnow() - operator.last_activity) > timedelta(hours=1):
+            recommendations.append("No recent activity - check availability and engagement")
         
         return recommendations 

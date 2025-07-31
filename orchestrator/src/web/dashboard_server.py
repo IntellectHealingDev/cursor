@@ -562,14 +562,105 @@ class DashboardServer:
         async def get_websocket_stats():
             """Get WebSocket connection statistics"""
             try:
-                return {
-                    "active_connections": len(self.dashboard_workflow.websocket_connections),
-                    "total_sessions": len(self.dashboard_workflow.sessions),
-                    "active_sessions": len(self.dashboard_workflow.active_sessions),
-                    "last_broadcast": self.dashboard_workflow.last_metrics_update.isoformat()
-                }
+                if self.websocket_manager:
+                    stats = await self.websocket_manager.get_connection_stats()
+                    return stats
+                else:
+                    return {"error": "WebSocket manager not available"}
             except Exception as e:
                 logger.error(f"Failed to get WebSocket stats: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.post("/api/dashboard/optimize")
+        async def optimize_dashboard():
+            """Optimize dashboard performance"""
+            try:
+                optimization_results = await self.dashboard_workflow.optimize_dashboard_performance()
+                return optimization_results
+            except Exception as e:
+                logger.error(f"Failed to optimize dashboard: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.get("/api/dashboard/customization")
+        async def get_customization_options():
+            """Get available dashboard customization options"""
+            try:
+                options = await self.dashboard_workflow.get_dashboard_customization_options()
+                return options
+            except Exception as e:
+                logger.error(f"Failed to get customization options: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.post("/api/dashboard/customization")
+        async def apply_customization(customization: dict):
+            """Apply dashboard customization settings"""
+            try:
+                success = await self.dashboard_workflow.apply_dashboard_customization(customization)
+                if success:
+                    return {"status": "success", "message": "Customization applied successfully"}
+                else:
+                    raise HTTPException(status_code=400, detail="Failed to apply customization")
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.error(f"Failed to apply customization: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.get("/api/dashboard/performance")
+        async def get_dashboard_performance():
+            """Get dashboard performance metrics"""
+            try:
+                # Get session statistics
+                session_stats = await self.dashboard_workflow._get_session_statistics()
+                
+                # Get WebSocket stats
+                websocket_stats = {}
+                if self.websocket_manager:
+                    websocket_stats = await self.websocket_manager.get_connection_stats()
+                
+                # Get cache performance
+                cache_performance = {
+                    "cache_age_seconds": (datetime.utcnow() - self.dashboard_workflow.last_metrics_update).total_seconds(),
+                    "cache_ttl": self.dashboard_workflow.cache_ttl,
+                    "cache_size_bytes": len(str(self.dashboard_workflow.metrics_cache.model_dump())) if self.dashboard_workflow.metrics_cache else 0
+                }
+                
+                return {
+                    "session_statistics": session_stats,
+                    "websocket_statistics": websocket_stats,
+                    "cache_performance": cache_performance,
+                    "intervention_counts": {
+                        "pending": len(self.dashboard_workflow.pending_interventions),
+                        "completed": len(self.dashboard_workflow.completed_interventions)
+                    }
+                }
+            except Exception as e:
+                logger.error(f"Failed to get dashboard performance: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.get("/api/monitoring/realtime")
+        async def get_realtime_monitoring():
+            """Get real-time monitoring data"""
+            try:
+                monitoring_data = await self.dashboard_workflow.get_realtime_monitoring_data()
+                return monitoring_data
+            except Exception as e:
+                logger.error(f"Failed to get real-time monitoring data: {e}")
+                raise HTTPException(status_code=500, detail=str(e))
+
+        @self.app.post("/api/monitoring/setup")
+        async def setup_monitoring():
+            """Setup real-time monitoring integration"""
+            try:
+                success = await self.dashboard_workflow.setup_realtime_monitoring()
+                if success:
+                    return {"status": "success", "message": "Real-time monitoring setup completed"}
+                else:
+                    raise HTTPException(status_code=500, detail="Failed to setup monitoring")
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.error(f"Failed to setup monitoring: {e}")
                 raise HTTPException(status_code=500, detail=str(e))
         
         @self.app.websocket("/ws/{session_id}")
