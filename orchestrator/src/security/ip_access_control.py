@@ -599,8 +599,204 @@ class IPAccessControlManager:
             
             logger.warning(f"IP access violation: {description}")
             
+            # Trigger automated response for critical violations
+            if severity == SecurityLevel.CRITICAL:
+                await self._trigger_automated_response(violation)
+            
         except Exception as e:
             logger.error(f"Error logging violation: {e}")
+    
+    async def block_ip_address(
+        self,
+        ip_address: str,
+        reason: str,
+        blocked_by: str,
+        duration_hours: int = 24
+    ) -> Dict[str, Any]:
+        """
+        Dynamically block an IP address.
+        
+        Args:
+            ip_address: IP address to block
+            reason: Reason for blocking
+            blocked_by: ID of the agent/user blocking the IP
+            duration_hours: Duration of the block in hours
+            
+        Returns:
+            Blocking result
+        """
+        try:
+            # Validate IP format
+            if not self._is_valid_ip(ip_address):
+                return {
+                    "success": False,
+                    "reason": "invalid_ip_format",
+                    "details": {"ip_address": ip_address}
+                }
+            
+            # Create a temporary blocking configuration
+            block_config = IPAccessControl(
+                name=f"Dynamic Block - {ip_address}",
+                description=f"Temporary block: {reason}",
+                blocked_ips=[ip_address],
+                security_level=SecurityLevel.HIGH,
+                is_active=True
+            )
+            
+            # Store the block with expiration
+            block_config.metadata = {
+                "blocked_by": blocked_by,
+                "blocked_at": datetime.utcnow().isoformat(),
+                "expires_at": (datetime.utcnow() + timedelta(hours=duration_hours)).isoformat(),
+                "reason": reason,
+                "is_temporary": True
+            }
+            
+            self._ip_configs[block_config.id] = block_config
+            self._active_configs[block_config.id] = block_config
+            
+            # Save to storage
+            await self._save_configuration(block_config)
+            
+            logger.info(f"IP address {ip_address} blocked for {duration_hours} hours: {reason}")
+            
+            return {
+                "success": True,
+                "block_id": block_config.id,
+                "expires_at": block_config.metadata["expires_at"],
+                "details": {"ip_address": ip_address, "reason": reason}
+            }
+            
+        except Exception as e:
+            logger.error(f"Error blocking IP address: {e}")
+            return {
+                "success": False,
+                "reason": "blocking_error",
+                "details": {"error": str(e), "ip_address": ip_address}
+            }
+    
+    async def unblock_ip_address(
+        self,
+        ip_address: str,
+        unblocked_by: str
+    ) -> Dict[str, Any]:
+        """
+        Unblock an IP address.
+        
+        Args:
+            ip_address: IP address to unblock
+            unblocked_by: ID of the agent/user unblocking the IP
+            
+        Returns:
+            Unblocking result
+        """
+        try:
+            # Find and remove blocking configurations for this IP
+            removed_blocks = []
+            
+            for config_id, config in list(self._active_configs.items()):
+                if (ip_address in config.blocked_ips and 
+                    config.metadata.get("is_temporary", False)):
+                    
+                    # Remove from active configs
+                    del self._active_configs[config_id]
+                    
+                    # Mark as inactive
+                    config.is_active = False
+                    config.metadata["unblocked_by"] = unblocked_by
+                    config.metadata["unblocked_at"] = datetime.utcnow().isoformat()
+                    
+                    # Save updated configuration
+                    await self._save_configuration(config)
+                    
+                    removed_blocks.append(config_id)
+            
+            if removed_blocks:
+                logger.info(f"IP address {ip_address} unblocked by {unblocked_by}")
+                return {
+                    "success": True,
+                    "removed_blocks": removed_blocks,
+                    "details": {"ip_address": ip_address}
+                }
+            else:
+                return {
+                    "success": False,
+                    "reason": "ip_not_blocked",
+                    "details": {"ip_address": ip_address}
+                }
+                
+        except Exception as e:
+            logger.error(f"Error unblocking IP address: {e}")
+            return {
+                "success": False,
+                "reason": "unblocking_error",
+                "details": {"error": str(e), "ip_address": ip_address}
+            }
+    
+    async def get_blocked_ips(self) -> List[Dict[str, Any]]:
+        """
+        Get list of currently blocked IP addresses.
+        
+        Returns:
+            List of blocked IP information
+        """
+        try:
+            blocked_ips = []
+            
+            for config in self._active_configs.values():
+                if config.blocked_ips and config.metadata.get("is_temporary", False):
+                    for ip in config.blocked_ips:
+                        blocked_ips.append({
+                            "ip_address": ip,
+                            "block_id": config.id,
+                            "blocked_by": config.metadata.get("blocked_by"),
+                            "blocked_at": config.metadata.get("blocked_at"),
+                            "expires_at": config.metadata.get("expires_at"),
+                            "reason": config.metadata.get("reason"),
+                            "is_expired": (
+                                datetime.fromisoformat(config.metadata["expires_at"]) < datetime.utcnow()
+                                if config.metadata.get("expires_at") else False
+                            )
+                        })
+            
+            return blocked_ips
+            
+        except Exception as e:
+            logger.error(f"Error getting blocked IPs: {e}")
+            return []
+    
+    async def _trigger_automated_response(self, violation: SecurityViolation):
+        """Trigger automated response for critical violations"""
+        try:
+            # Create security alert
+            alert = SecurityAlert(
+                title=f"Critical IP Violation: {violation.violation_type}",
+                description=violation.description,
+                severity=AlertSeverity.CRITICAL,
+                alert_type="ip_violation",
+                source_id=violation.agent_id,
+                source_type="agent",
+                details={
+                    "ip_address": violation.resource_identifier,
+                    "violation_type": violation.violation_type,
+                    "severity": violation.severity
+                }
+            )
+            
+            # TODO: Send to security alert manager
+            logger.critical(f"Critical IP violation detected: {violation.description}")
+            
+            # Auto-block IP for critical violations
+            if violation.severity == SecurityLevel.CRITICAL:
+                await self.block_ip_address(
+                    violation.resource_identifier,
+                    f"Critical violation: {violation.violation_type}",
+                    "system",
+                    duration_hours=24
+                )
+                
+        except Exception as e:
+            logger.error(f"Error triggering automated response: {e}")
     
     async def _load_configurations(self):
         """Load IP access control configurations from storage"""

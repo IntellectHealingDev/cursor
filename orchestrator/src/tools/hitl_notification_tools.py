@@ -556,30 +556,74 @@ class HITLNotificationTools:
     async def _send_operator_notification(self, operator_id: str, notification_type: str, title: str, content: Dict[str, Any]) -> str:
         """Send notification to a specific operator"""
         try:
-            # This would integrate with the actual notification delivery system
-            # For now, we'll simulate the notification
-            notification_id = str(uuid.uuid4())
-            
-            # Store notification details
-            notification_data = {
-                "notification_id": notification_id,
-                "operator_id": operator_id,
-                "notification_type": notification_type,
-                "title": title,
-                "content": content,
-                "timestamp": datetime.utcnow().isoformat(),
-                "status": "delivered"
-            }
-            
-            self.notification_history[notification_id] = notification_data
-            
-            logger.info(f"Notification sent to operator {operator_id}: {title}")
-            
-            return f"Notification delivered to operator {operator_id}"
+            # Use HITL MCP server for actual notification delivery
+            if self.hitl_manager and hasattr(self.hitl_manager, 'context') and self.hitl_manager.context:
+                try:
+                    result = await self.hitl_manager.call_tool(
+                        name="send_operator_notification",
+                        arguments={
+                            "operator_id": operator_id,
+                            "notification_type": notification_type,
+                            "title": title,
+                            "message": content.get("message", str(content)),
+                            "request_id": content.get("request_id"),
+                            "priority": content.get("priority", "normal"),
+                            "channels": content.get("channels", ["console"]),
+                            "timeout_seconds": content.get("timeout_seconds", 300)
+                        },
+                        server_name="hitl"
+                    )
+                    
+                    # Store notification details
+                    notification_id = str(uuid.uuid4())
+                    notification_data = {
+                        "notification_id": notification_id,
+                        "operator_id": operator_id,
+                        "notification_type": notification_type,
+                        "title": title,
+                        "content": content,
+                        "timestamp": datetime.utcnow().isoformat(),
+                        "status": "delivered",
+                        "mcp_result": result
+                    }
+                    
+                    self.notification_history[notification_id] = notification_data
+                    
+                    logger.info(f"Notification sent to operator {operator_id} via MCP server: {title}")
+                    return f"Notification delivered to operator {operator_id} via MCP server"
+                    
+                except Exception as e:
+                    logger.error(f"Failed to send notification via MCP server: {e}")
+                    # Fallback to simulation
+                    return await self._send_simulated_notification(operator_id, notification_type, title, content)
+            else:
+                # Fallback to simulation
+                return await self._send_simulated_notification(operator_id, notification_type, title, content)
             
         except Exception as e:
             logger.error(f"Error sending operator notification: {e}")
             raise
+    
+    async def _send_simulated_notification(self, operator_id: str, notification_type: str, title: str, content: Dict[str, Any]) -> str:
+        """Send simulated notification (fallback)"""
+        notification_id = str(uuid.uuid4())
+        
+        # Store notification details
+        notification_data = {
+            "notification_id": notification_id,
+            "operator_id": operator_id,
+            "notification_type": notification_type,
+            "title": title,
+            "content": content,
+            "timestamp": datetime.utcnow().isoformat(),
+            "status": "simulated"
+        }
+        
+        self.notification_history[notification_id] = notification_data
+        
+        logger.info(f"Simulated notification sent to operator {operator_id}: {title}")
+        
+        return f"Simulated notification delivered to operator {operator_id}"
 
 
 async def create_hitl_notification_server() -> Server:

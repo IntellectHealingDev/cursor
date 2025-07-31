@@ -28,4 +28,8 @@ requests>=2.31.0  # HTTP requests for security tools
 
 # Phase 7.2 Security Implementation dependencies
 aiohttp>=3.9.0  # Async HTTP client for geolocation and API calls
-ipaddress  # Built-in module for IP address handling 
+ipaddress  # Built-in module for IP address handling
+
+# Phase 9.4 Performance and Caching dependencies
+redis>=5.0.0  # Redis client for distributed caching
+aioredis>=2.0.0  # Async Redis client for high-performance caching 

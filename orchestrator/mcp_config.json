@@ -29,6 +29,13 @@
     "dockashell": {
       "command": "dockashell",
       "args": ["serve"]
+    },
+    "hitl": {
+      "command": "python",
+      "args": ["mcp-servers/hitl-mcp-server/hitl_mcp_server.py"],
+      "env": {
+        "PYTHONPATH": "${PYTHONPATH}"
+      }
     }
   }
 }

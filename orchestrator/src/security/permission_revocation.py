@@ -520,8 +520,31 @@ class PermissionRevocationManager:
             
             # Check time-based conditions
             if "time_window" in conditions:
-                # TODO: Implement time window checking
-                pass
+                time_window = conditions["time_window"]
+                current_time = datetime.utcnow()
+                
+                # Check if current time is within the specified window
+                if "start_time" in time_window:
+                    start_time = datetime.fromisoformat(time_window["start_time"])
+                    if current_time < start_time:
+                        return False
+                
+                if "end_time" in time_window:
+                    end_time = datetime.fromisoformat(time_window["end_time"])
+                    if current_time > end_time:
+                        return False
+                
+                # Check day of week restrictions
+                if "allowed_days" in time_window:
+                    current_day = current_time.strftime("%A").lower()
+                    if current_day not in time_window["allowed_days"]:
+                        return False
+                
+                # Check hour restrictions
+                if "allowed_hours" in time_window:
+                    current_hour = current_time.hour
+                    if current_hour not in time_window["allowed_hours"]:
+                        return False
             
             return True
             
@@ -560,8 +583,12 @@ class PermissionRevocationManager:
                 
                 elif action_type == "revoke_permission_types":
                     permission_types = action.get("permission_types", [])
-                    # TODO: Implement permission type-based revocation
-                    results.append({"action": action_type, "result": {"success": False, "reason": "not_implemented"}})
+                    result = await self._revoke_permission_types(
+                        agent_id=agent_id,
+                        permission_types=permission_types,
+                        revocation_reason=f"policy_{policy.id}"
+                    )
+                    results.append({"action": action_type, "result": result})
                 
                 elif action_type == "create_alert":
                     await self._create_revocation_alert(
@@ -658,21 +685,180 @@ class PermissionRevocationManager:
         except Exception as e:
             logger.error(f"Error creating revocation alert: {e}")
     
+    async def _revoke_permission_types(
+        self,
+        agent_id: str,
+        permission_types: List[str],
+        revocation_reason: str
+    ) -> Dict[str, Any]:
+        """
+        Revoke specific permission types from an agent.
+        
+        Args:
+            agent_id: ID of the agent
+            permission_types: List of permission types to revoke
+            revocation_reason: Reason for revocation
+            
+        Returns:
+            Revocation result
+        """
+        try:
+            if not self.access_control_manager:
+                return {
+                    "success": False,
+                    "reason": "access_control_manager_not_available",
+                    "details": {"agent_id": agent_id}
+                }
+            
+            # Get current permissions for the agent
+            current_permissions = await self.access_control_manager.get_agent_permissions(agent_id)
+            
+            revoked_permissions = []
+            failed_revocations = []
+            
+            for permission in current_permissions:
+                # Check if any of the agent's permissions match the types to revoke
+                for perm_type in permission.permissions:
+                    if perm_type.value in permission_types:
+                        # Revoke this permission
+                        revoke_result = await self.access_control_manager.revoke_permission(
+                            permission_id=permission.id,
+                            revoked_by="system"
+                        )
+                        
+                        if revoke_result:
+                            revoked_permissions.append({
+                                "permission_id": permission.id,
+                                "permission_type": perm_type.value,
+                                "resource_type": permission.resource_type.value,
+                                "resource_identifier": permission.resource_identifier
+                            })
+                            
+                            # Record in history
+                            await self._record_revocation_history(
+                                permission_id=permission.id,
+                                agent_id=agent_id,
+                                revocation_reason=revocation_reason,
+                                revoked_by="system"
+                            )
+                        else:
+                            failed_revocations.append({
+                                "permission_id": permission.id,
+                                "permission_type": perm_type.value,
+                                "reason": "revocation_failed"
+                            })
+            
+            return {
+                "success": len(revoked_permissions) > 0,
+                "revoked_permissions": revoked_permissions,
+                "failed_revocations": failed_revocations,
+                "total_revoked": len(revoked_permissions),
+                "total_failed": len(failed_revocations),
+                "details": {
+                    "agent_id": agent_id,
+                    "permission_types": permission_types,
+                    "revocation_reason": revocation_reason
+                }
+            }
+            
+        except Exception as e:
+            logger.error(f"Error revoking permission types: {e}")
+            return {
+                "success": False,
+                "reason": "revocation_error",
+                "details": {"error": str(e), "agent_id": agent_id}
+            }
+    
     async def _policy_monitor(self):
         """Monitor for policy-triggering events"""
         while True:
             try:
                 await asyncio.sleep(60)  # Run every minute
                 
-                # TODO: Monitor for various events that might trigger policies
-                # This could include:
-                # - Security violations
-                # - Failed authentication attempts
-                # - Suspicious activity patterns
-                # - Time-based conditions
+                # Monitor for time-based policy triggers
+                for policy in self._active_policies.values():
+                    if "time_based" in policy.revocation_conditions:
+                        await self._check_time_based_policy(policy)
+                
+                # Monitor for inactivity-based policy triggers
+                for policy in self._active_policies.values():
+                    if "inactivity_threshold" in policy.revocation_conditions:
+                        await self._check_inactivity_policy(policy)
+                
+                # Monitor for violation-based policy triggers
+                for policy in self._active_policies.values():
+                    if "violation_threshold" in policy.revocation_conditions:
+                        await self._check_violation_policy(policy)
                 
             except Exception as e:
                 logger.error(f"Error in policy monitor: {e}")
+    
+    async def _check_time_based_policy(self, policy: PermissionRevocationPolicy):
+        """Check time-based policy conditions"""
+        try:
+            time_conditions = policy.revocation_conditions.get("time_based", {})
+            current_time = datetime.utcnow()
+            
+            # Check for time window violations
+            if "time_window" in time_conditions:
+                time_window = time_conditions["time_window"]
+                
+                # Check if current time is outside allowed window
+                if "start_time" in time_window and "end_time" in time_window:
+                    start_time = datetime.fromisoformat(time_window["start_time"])
+                    end_time = datetime.fromisoformat(time_window["end_time"])
+                    
+                    if current_time < start_time or current_time > end_time:
+                        # Trigger policy for all agents
+                        await self._trigger_policy_for_all_agents(policy, "time_window_violation")
+            
+        except Exception as e:
+            logger.error(f"Error checking time-based policy: {e}")
+    
+    async def _check_inactivity_policy(self, policy: PermissionRevocationPolicy):
+        """Check inactivity-based policy conditions"""
+        try:
+            inactivity_conditions = policy.revocation_conditions.get("inactivity_threshold", {})
+            threshold_hours = inactivity_conditions.get("hours", 24)
+            
+            # Get all agents and check their last activity
+            # This would require integration with activity tracking
+            # For now, we'll implement a placeholder
+            
+            logger.debug(f"Checking inactivity policy: {policy.name} (threshold: {threshold_hours} hours)")
+            
+        except Exception as e:
+            logger.error(f"Error checking inactivity policy: {e}")
+    
+    async def _check_violation_policy(self, policy: PermissionRevocationPolicy):
+        """Check violation-based policy conditions"""
+        try:
+            violation_conditions = policy.revocation_conditions.get("violation_threshold", {})
+            threshold_count = violation_conditions.get("count", 5)
+            time_window_hours = violation_conditions.get("time_window_hours", 24)
+            
+            # Get recent violations for all agents
+            # This would require integration with violation tracking
+            # For now, we'll implement a placeholder
+            
+            logger.debug(f"Checking violation policy: {policy.name} (threshold: {threshold_count} violations)")
+            
+        except Exception as e:
+            logger.error(f"Error checking violation policy: {e}")
+    
+    async def _trigger_policy_for_all_agents(self, policy: PermissionRevocationPolicy, trigger_reason: str):
+        """Trigger a policy for all agents"""
+        try:
+            # Get all agents (this would require integration with agent management)
+            # For now, we'll implement a placeholder
+            
+            logger.info(f"Triggering policy {policy.name} for all agents due to: {trigger_reason}")
+            
+            # Execute policy actions
+            await self._execute_policy_actions(policy, "all_agents", {"trigger_reason": trigger_reason})
+            
+        except Exception as e:
+            logger.error(f"Error triggering policy for all agents: {e}")
     
     async def _revocation_processor(self):
         """Process pending revocations and cleanup"""

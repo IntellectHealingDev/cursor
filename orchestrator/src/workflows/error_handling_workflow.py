@@ -10,7 +10,7 @@ This workflow integrates all error handling components:
 
 from typing import Dict, List, Optional, Any
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 import asyncio
 from loguru import logger
 
@@ -435,7 +435,7 @@ class ErrorHandlingWorkflow(Orchestrator):
             )
     
     async def _execute_delayed_retry(self, error: Error, context: Dict[str, Any]) -> ErrorHandlingResult:
-        """Execute delayed retry strategy with backoff"""
+        """Execute delayed retry strategy with exponential backoff"""
         logger.info(f"Executing delayed retry for {error.task_id}")
         
         # Calculate delay
@@ -445,17 +445,50 @@ class ErrorHandlingWorkflow(Orchestrator):
         logger.info(f"Delaying retry for {delay} seconds")
         await asyncio.sleep(delay)
         
-        # TODO: Implement actual retry logic
-        
-        return ErrorHandlingResult(
-            success=True,
-            error_id=error.task_id,
-            action_taken="delayed_retry",
-            recovery_attempted=True,
-            recovery_successful=True,
-            escalated_to_human=False,
-            final_status="retried"
-        )
+        # Implement actual retry logic
+        try:
+            # Determine retry strategy based on error type
+            retry_strategy = self._get_retry_strategy(error)
+            
+            # Execute the retry strategy
+            retry_success = await self._execute_retry_strategy(error, retry_strategy, context)
+            
+            if retry_success:
+                return ErrorHandlingResult(
+                    success=True,
+                    error_id=error.task_id,
+                    action_taken="delayed_retry",
+                    recovery_attempted=True,
+                    recovery_successful=True,
+                    escalated_to_human=False,
+                    final_status="retried"
+                )
+            else:
+                # Retry failed, escalate to human if needed
+                if should_escalate_to_human(error, attempt_count + 1):
+                    return await self._execute_human_escalation(error, context)
+                else:
+                    return ErrorHandlingResult(
+                        success=False,
+                        error_id=error.task_id,
+                        action_taken="delayed_retry_failed",
+                        recovery_attempted=True,
+                        recovery_successful=False,
+                        escalated_to_human=False,
+                        final_status="failed"
+                    )
+                    
+        except Exception as e:
+            logger.exception(f"Error during delayed retry for {error.task_id}")
+            return ErrorHandlingResult(
+                success=False,
+                error_id=error.task_id,
+                action_taken="delayed_retry_error",
+                recovery_attempted=True,
+                recovery_successful=False,
+                escalated_to_human=True,
+                final_status="escalated"
+            )
     
     async def _execute_automated_recovery(self, error: Error, context: Dict[str, Any]) -> ErrorHandlingResult:
         """Execute automated recovery strategy"""
@@ -505,8 +538,57 @@ class ErrorHandlingWorkflow(Orchestrator):
         # Create escalation task
         await self.error_analysis_agent._create_bug_task(bug_report)
         
-        # TODO: Integrate with HITL system
-        # TODO: Send notification to human operator
+        # Integrate with HITL system
+        try:
+            # Initialize HITL workflow manager if not already done
+            if not hasattr(self, 'hitl_manager') or self.hitl_manager is None:
+                from ..workflows.hitl_workflow import HITLWorkflowManager
+                from ..models.hitl import HITLRequestType, HITLRequestSeverity, HITLRequestUrgency
+                
+                # Create a simple HITL manager for this workflow
+                self.hitl_manager = HITLWorkflowManager(client=None)  # Will be configured by parent
+            
+            # Create HITL request for error escalation
+            request_id = await self.hitl_manager.create_hitl_request(
+                request_type=HITLRequestType.ERROR_ESCALATION,
+                title=f"Error Escalation: {error.error_code}",
+                description=f"Error {error.task_id} requires human intervention. {error.message}",
+                source_agent_id=error.source_agent_id,
+                severity=HITLRequestSeverity.HIGH if error.severity in [ErrorSeverity.HIGH, ErrorSeverity.CRITICAL] else HITLRequestSeverity.MEDIUM,
+                urgency=HITLRequestUrgency.HIGH if error.severity == ErrorSeverity.CRITICAL else HITLRequestUrgency.MEDIUM,
+                timeout=timedelta(minutes=15),
+                default_action="continue_with_error",
+                context={
+                    "error_details": error.details,
+                    "analysis_result": analysis_result.dict() if hasattr(analysis_result, 'dict') else str(analysis_result),
+                    "bug_report": bug_report.dict() if hasattr(bug_report, 'dict') else str(bug_report),
+                    "attempt_count": context.get("attempt_count", 0)
+                },
+                source_task_id=error.task_id,
+                tags=["error_escalation", error.error_code.value]
+            )
+            
+            logger.info(f"Created HITL request {request_id} for error escalation")
+            
+        except Exception as e:
+            logger.exception(f"Failed to create HITL request for error {error.task_id}")
+            # Continue without HITL integration if it fails
+        
+        # Send notification to human operator
+        try:
+            # Initialize notification agent if not already done
+            if not hasattr(self, 'notification_agent') or self.notification_agent is None:
+                from ..agents.notification_agent import NotificationAgent
+                self.notification_agent = NotificationAgent()
+                await self.notification_agent.start()
+            
+            # Send error notification
+            notification_id = await self.notification_agent.notify_error(error)
+            logger.info(f"Sent error notification {notification_id} for task {error.task_id}")
+            
+        except Exception as e:
+            logger.exception(f"Failed to send notification for error {error.task_id}")
+            # Continue without notification if it fails
         
         return ErrorHandlingResult(
             success=True,
@@ -696,7 +778,7 @@ class ErrorHandlingWorkflow(Orchestrator):
                 del self.active_handling[task_id]
             
             # Create cancellation error
-            cancellation_error = create_error(
+            cancellation_error = error_handler(
                 error_code=ErrorCode.LOGIC_ERROR,
                 message=f"Task cancelled: {reason}",
                 severity=ErrorSeverity.MEDIUM,

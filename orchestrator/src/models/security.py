@@ -129,6 +129,7 @@ class IPAccessControl(BaseModel):
     is_active: bool = True
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+    metadata: Dict[str, Any] = Field(default_factory=dict)  # Additional metadata for dynamic operations
 
 
 class RateLimitConfig(BaseModel):
@@ -146,6 +147,7 @@ class RateLimitConfig(BaseModel):
     is_active: bool = True
     created_at: datetime = Field(default_factory=datetime.utcnow)
     updated_at: datetime = Field(default_factory=datetime.utcnow)
+    metadata: Dict[str, Any] = Field(default_factory=dict)  # Additional metadata for dynamic operations
 
 
 class RateLimitViolation(BaseModel):

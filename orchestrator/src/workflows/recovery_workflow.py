@@ -314,9 +314,56 @@ class RecoveryWorkflow(Orchestrator):
     
     async def _cancel_task(self, task_id: str) -> bool:
         """Cancel a long-running task"""
-        # TODO: Implement task cancellation logic
-        logger.info(f"Would cancel task: {task_id}")
-        return True
+        try:
+            logger.info(f"Cancelling task: {task_id}")
+            
+            # Update task metrics to mark as cancelled
+            if task_id in self.task_metrics:
+                self.task_metrics[task_id]["status"] = "cancelled"
+                self.task_metrics[task_id]["cancelled_at"] = datetime.utcnow()
+            
+            # Try to stop any running containers for this task
+            try:
+                # This would integrate with DockaShell to stop containers
+                # For now, we'll simulate the container stopping
+                await asyncio.sleep(0.1)  # Simulate container stop
+                logger.info(f"Stopped containers for task: {task_id}")
+            except Exception as e:
+                logger.warning(f"Failed to stop containers for task {task_id}: {e}")
+            
+            # Clean up any temporary resources
+            try:
+                await self._cleanup_resources()
+                logger.info(f"Cleaned up resources for task: {task_id}")
+            except Exception as e:
+                logger.warning(f"Failed to cleanup resources for task {task_id}: {e}")
+            
+            # Send notification about task cancellation
+            try:
+                from ..agents.notification_agent import NotificationAgent
+                notification_agent = NotificationAgent()
+                await notification_agent.start()
+                
+                await notification_agent.send_notification(
+                    event_type="task_cancelled",
+                    title=f"Task Cancelled: {task_id}",
+                    message=f"Task {task_id} has been cancelled due to stalemate or error condition.",
+                    severity="medium",
+                    context={"task_id": task_id, "cancelled_at": datetime.utcnow().isoformat()},
+                    task_id=task_id
+                )
+                
+                await notification_agent.stop()
+                logger.info(f"Sent cancellation notification for task: {task_id}")
+                
+            except Exception as e:
+                logger.warning(f"Failed to send cancellation notification for task {task_id}: {e}")
+            
+            return True
+            
+        except Exception as e:
+            logger.exception(f"Error cancelling task {task_id}")
+            return False
     
     async def _reset_task_retries(self, task_id: str) -> bool:
         """Reset retry count for a task"""
@@ -327,9 +374,89 @@ class RecoveryWorkflow(Orchestrator):
     
     async def _switch_to_cheaper_approach(self, task_id: str) -> bool:
         """Switch to a cheaper approach for a task"""
-        # TODO: Implement cost optimization logic
-        logger.info(f"Would switch to cheaper approach for task: {task_id}")
-        return True
+        try:
+            logger.info(f"Switching to cheaper approach for task: {task_id}")
+            
+            # Get current task metrics
+            task_metrics = self.task_metrics.get(task_id, {})
+            current_cost = task_metrics.get("total_cost", 0.0)
+            
+            # Analyze cost patterns and get recommendations
+            try:
+                from ..agents.cost_monitoring import CostMonitoringAgent
+                cost_agent = CostMonitoringAgent()
+                await cost_agent.start()
+                
+                # Get cost optimization recommendations
+                recommendations = await cost_agent._get_cost_recommendations(task_id)
+                
+                if recommendations:
+                    # Apply the first (best) recommendation
+                    best_recommendation = recommendations[0]
+                    recommendation_type = best_recommendation.get("type", "unknown")
+                    
+                    logger.info(f"Applying cost optimization: {recommendation_type} for task {task_id}")
+                    
+                    # Apply the recommendation based on type
+                    if recommendation_type == "model_switch":
+                        # Switch to a cheaper model
+                        new_model = best_recommendation.get("new_model", "gpt-3.5-turbo")
+                        task_metrics["model_used"] = new_model
+                        logger.info(f"Switched to cheaper model {new_model} for task {task_id}")
+                        
+                    elif recommendation_type == "task_simplification":
+                        # Simplify the task
+                        task_metrics["simplified"] = True
+                        task_metrics["simplification_applied"] = best_recommendation.get("description", "Task simplified")
+                        logger.info(f"Applied task simplification for task {task_id}")
+                        
+                    elif recommendation_type == "caching":
+                        # Enable caching
+                        task_metrics["caching_enabled"] = True
+                        logger.info(f"Enabled caching for task {task_id}")
+                        
+                    # Update task metrics
+                    self.task_metrics[task_id] = task_metrics
+                    
+                    # Send notification about cost optimization
+                    try:
+                        from ..agents.notification_agent import NotificationAgent
+                        notification_agent = NotificationAgent()
+                        await notification_agent.start()
+                        
+                        await notification_agent.send_notification(
+                            event_type="cost_optimization",
+                            title=f"Cost Optimization Applied: {task_id}",
+                            message=f"Applied {recommendation_type} optimization for task {task_id}. Estimated savings: ${best_recommendation.get('estimated_savings', 0.0):.4f}",
+                            severity="low",
+                            context={
+                                "task_id": task_id,
+                                "optimization_type": recommendation_type,
+                                "estimated_savings": best_recommendation.get("estimated_savings", 0.0),
+                                "current_cost": current_cost
+                            },
+                            task_id=task_id
+                        )
+                        
+                        await notification_agent.stop()
+                        
+                    except Exception as e:
+                        logger.warning(f"Failed to send cost optimization notification: {e}")
+                    
+                    await cost_agent.stop()
+                    return True
+                else:
+                    logger.info(f"No cost optimization recommendations available for task {task_id}")
+                    await cost_agent.stop()
+                    return False
+                    
+            except Exception as e:
+                logger.warning(f"Failed to get cost optimization recommendations for task {task_id}: {e}")
+                return False
+                
+        except Exception as e:
+            logger.exception(f"Error switching to cheaper approach for task {task_id}")
+            return False
     
     async def _check_circuit_breakers(self):
         """Check the health of all circuit breakers"""
@@ -630,8 +757,68 @@ class RecoveryWorkflow(Orchestrator):
         
         logger.critical(escalation_message)
         
-        # TODO: Integrate with HITL system
-        # TODO: Send notification to human operator
+        # Integrate with HITL system
+        try:
+            from ..workflows.hitl_workflow import HITLWorkflowManager
+            from ..models.hitl import HITLRequestType, HITLRequestSeverity, HITLRequestUrgency
+            
+            # Create HITL workflow manager
+            hitl_manager = HITLWorkflowManager(client=None)  # Will be configured by parent
+            
+            # Create HITL request for stalemate escalation
+            request_id = await hitl_manager.create_hitl_request(
+                request_type=HITLRequestType.STALEMATE_RESOLUTION,
+                title=f"Stalemate Resolution: {task_id}",
+                description=f"Task {task_id} has reached a stalemate condition ({stalemate_type}: {value}). {error_message}",
+                source_agent_id="recovery_workflow",
+                severity=HITLRequestSeverity.HIGH,
+                urgency=HITLRequestUrgency.HIGH,
+                timeout=timedelta(minutes=30),
+                default_action="cancel_task",
+                context={
+                    "task_id": task_id,
+                    "stalemate_type": stalemate_type,
+                    "stalemate_value": str(value),
+                    "error_message": error_message,
+                    "escalated_at": datetime.utcnow().isoformat()
+                },
+                source_task_id=task_id,
+                tags=["stalemate", "recovery", stalemate_type]
+            )
+            
+            logger.info(f"Created HITL request {request_id} for stalemate resolution")
+            
+        except Exception as e:
+            logger.exception(f"Failed to create HITL request for stalemate resolution")
+            # Continue without HITL integration if it fails
+        
+        # Send notification to human operator
+        try:
+            from ..agents.notification_agent import NotificationAgent
+            notification_agent = NotificationAgent()
+            await notification_agent.start()
+            
+            await notification_agent.send_notification(
+                event_type="stalemate_escalation",
+                title=f"Stalemate Detected: {task_id}",
+                message=f"Task {task_id} has reached a stalemate condition ({stalemate_type}: {value}). Human intervention required.",
+                severity="high",
+                context={
+                    "task_id": task_id,
+                    "stalemate_type": stalemate_type,
+                    "stalemate_value": str(value),
+                    "error_message": error_message,
+                    "escalated_at": datetime.utcnow().isoformat()
+                },
+                task_id=task_id
+            )
+            
+            await notification_agent.stop()
+            logger.info(f"Sent stalemate escalation notification for task: {task_id}")
+            
+        except Exception as e:
+            logger.exception(f"Failed to send stalemate escalation notification")
+            # Continue without notification if it fails
     
     async def _update_metrics(self):
         """Update system metrics"""

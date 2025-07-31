@@ -18,6 +18,7 @@ from ..models.security import (
     SecurityViolationType, SecurityViolation, AlertSeverity, SecurityAlert
 )
 from .credential_manager import CredentialManager
+from .credential_generator import credential_generator
 
 
 class CredentialRotationManager:
@@ -569,9 +570,8 @@ class CredentialRotationManager:
                 for cred_info in credentials_needing_rotation:
                     if cred_info["auto_rotation"] and cred_info["days_until_expiry"] <= 0:
                         # Auto-rotate expired credentials
-                        # Note: This would require integration with credential generation
                         logger.info(f"Auto-rotation needed for credential: {cred_info['name']}")
-                        # TODO: Implement automatic credential generation and rotation
+                        await self._auto_rotate_credential(cred_info)
                 
             except Exception as e:
                 logger.error(f"Error in rotation scheduler: {e}")
@@ -590,8 +590,81 @@ class CredentialRotationManager:
                             logger.critical(f"Critical credential expiration: {alert.title}")
                             # TODO: Trigger HITL escalation or automated response
                 
-            except Exception as e:
-                logger.error(f"Error in alert processor: {e}")
+                    except Exception as e:
+            logger.error(f"Error in alert processor: {e}")
+    
+    async def _auto_rotate_credential(self, cred_info: Dict[str, Any]):
+        """Automatically rotate a credential"""
+        try:
+            credential_id = cred_info["credential_id"]
+            credential_type = cred_info["credential_type"]
+            policy = cred_info.get("policy")
+            
+            # Generate new credential
+            new_credential_data = credential_generator.generate_credential_by_type(
+                credential_type=credential_type
+            )
+            
+            # Update the credential in the credential manager
+            if self.credential_manager:
+                update_result = await self.credential_manager.update_credential(
+                    credential_id=credential_id,
+                    new_value=new_credential_data["value"],
+                    updated_by="system"
+                )
+                
+                if update_result.get("success"):
+                    # Record rotation history
+                    await self._record_rotation_history(
+                        credential_id=credential_id,
+                        rotated_by="system",
+                        rotation_reason="auto_rotation",
+                        credential_type=credential_type
+                    )
+                    
+                    logger.info(f"Successfully auto-rotated credential: {cred_info['name']}")
+                    
+                    # Create notification
+                    await self._create_rotation_notification(
+                        credential_id=credential_id,
+                        credential_name=cred_info["name"],
+                        rotation_reason="auto_rotation",
+                        policy_id=policy["id"] if policy else None
+                    )
+                else:
+                    logger.error(f"Failed to auto-rotate credential: {cred_info['name']}")
+                    
+        except Exception as e:
+            logger.error(f"Error in auto-rotation: {e}")
+    
+    async def _create_rotation_notification(
+        self,
+        credential_id: str,
+        credential_name: str,
+        rotation_reason: str,
+        policy_id: Optional[str] = None
+    ):
+        """Create notification for credential rotation"""
+        try:
+            alert = SecurityAlert(
+                title=f"Credential Auto-Rotated: {credential_name}",
+                description=f"Credential was automatically rotated due to: {rotation_reason}",
+                severity=AlertSeverity.INFO,
+                alert_type="credential_rotation",
+                source_id=credential_id,
+                source_type="credential",
+                details={
+                    "rotation_reason": rotation_reason,
+                    "policy_id": policy_id,
+                    "rotated_at": datetime.utcnow().isoformat()
+                }
+            )
+            
+            # TODO: Send to security alert manager
+            logger.info(f"Credential rotation notification created: {credential_name}")
+            
+        except Exception as e:
+            logger.error(f"Error creating rotation notification: {e}")
     
     async def _load_policies(self):
         """Load rotation policies from storage"""

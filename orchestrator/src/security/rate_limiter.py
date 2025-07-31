@@ -664,10 +664,264 @@ class RateLimiter:
                     config = self._rate_limit_configs.get(violation.config_id)
                     if config and config.security_level in [SecurityLevel.HIGH, SecurityLevel.CRITICAL]:
                         logger.critical(f"High severity rate limit violation: {config.name}")
-                        # TODO: Trigger automated response or HITL escalation
+                        await self._trigger_automated_response(violation)
                 
             except Exception as e:
                 logger.error(f"Error in violation monitor: {e}")
+    
+    async def update_rate_limit_dynamically(
+        self,
+        config_id: str,
+        new_limit: int,
+        reason: str,
+        updated_by: str,
+        duration_minutes: int = 60
+    ) -> Dict[str, Any]:
+        """
+        Dynamically update a rate limit based on system conditions.
+        
+        Args:
+            config_id: ID of the rate limit configuration
+            new_limit: New limit value
+            reason: Reason for the update
+            updated_by: ID of the agent/user making the update
+            duration_minutes: Duration of the temporary update
+            
+        Returns:
+            Update result
+        """
+        try:
+            if config_id not in self._active_configs:
+                return {
+                    "success": False,
+                    "reason": "config_not_found",
+                    "details": {"config_id": config_id}
+                }
+            
+            config = self._active_configs[config_id]
+            original_limit = config.limit_value
+            
+            # Update the limit
+            config.limit_value = new_limit
+            config.updated_at = datetime.utcnow()
+            
+            # Store metadata about the dynamic update
+            config.metadata = {
+                "dynamic_update": {
+                    "original_limit": original_limit,
+                    "new_limit": new_limit,
+                    "reason": reason,
+                    "updated_by": updated_by,
+                    "updated_at": datetime.utcnow().isoformat(),
+                    "expires_at": (datetime.utcnow() + timedelta(minutes=duration_minutes)).isoformat(),
+                    "is_temporary": True
+                }
+            }
+            
+            # Save the updated configuration
+            await self._save_configuration(config)
+            
+            logger.info(f"Rate limit {config_id} dynamically updated: {original_limit} -> {new_limit}")
+            
+            return {
+                "success": True,
+                "config_id": config_id,
+                "original_limit": original_limit,
+                "new_limit": new_limit,
+                "expires_at": config.metadata["dynamic_update"]["expires_at"],
+                "details": {"reason": reason}
+            }
+            
+        except Exception as e:
+            logger.error(f"Error updating rate limit dynamically: {e}")
+            return {
+                "success": False,
+                "reason": "update_error",
+                "details": {"error": str(e), "config_id": config_id}
+            }
+    
+    async def get_rate_limit_analytics(
+        self,
+        hours: int = 24,
+        config_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Get analytics for rate limit usage and violations.
+        
+        Args:
+            hours: Number of hours to analyze
+            config_id: Specific configuration ID to analyze
+            
+        Returns:
+            Analytics data
+        """
+        try:
+            cutoff_time = datetime.utcnow() - timedelta(hours=hours)
+            
+            # Get violations in the time window
+            async with self._violation_lock:
+                recent_violations = [
+                    v for v in self._rate_limit_violations
+                    if v.timestamp > cutoff_time and (config_id is None or v.config_id == config_id)
+                ]
+            
+            # Calculate analytics
+            total_violations = len(recent_violations)
+            violations_by_config = {}
+            violations_by_type = {}
+            
+            for violation in recent_violations:
+                # Group by config
+                if violation.config_id not in violations_by_config:
+                    violations_by_config[violation.config_id] = 0
+                violations_by_config[violation.config_id] += 1
+                
+                # Group by type
+                config = self._active_configs.get(violation.config_id)
+                if config:
+                    rate_limit_type = config.rate_limit_type
+                    if rate_limit_type not in violations_by_type:
+                        violations_by_type[rate_limit_type] = 0
+                    violations_by_type[rate_limit_type] += 1
+            
+            # Get current usage statistics
+            current_usage = {}
+            for config in self._active_configs.values():
+                if config_id is None or config.id == config_id:
+                    usage = await self._get_current_usage(config)
+                    current_usage[config.id] = {
+                        "current_usage": usage,
+                        "limit": config.limit_value,
+                        "utilization_percent": (usage / config.limit_value) * 100 if config.limit_value > 0 else 0
+                    }
+            
+            return {
+                "time_window_hours": hours,
+                "total_violations": total_violations,
+                "violations_by_config": violations_by_config,
+                "violations_by_type": violations_by_type,
+                "current_usage": current_usage,
+                "configs_analyzed": len(current_usage)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting rate limit analytics: {e}")
+            return {
+                "error": str(e),
+                "time_window_hours": hours
+            }
+    
+    async def throttle_request(
+        self,
+        target_type: str,
+        target_identifier: str,
+        rate_limit_type: RateLimitType,
+        agent_id: str = None
+    ) -> Dict[str, Any]:
+        """
+        Throttle a request when rate limit is approaching.
+        
+        Args:
+            target_type: Type of target
+            target_identifier: Target identifier
+            rate_limit_type: Type of rate limiting
+            agent_id: ID of the agent making the request
+            
+        Returns:
+            Throttling result
+        """
+        try:
+            # Find applicable rate limit configurations
+            applicable_configs = [
+                config for config in self._active_configs.values()
+                if (config.target_type == target_type and 
+                    config.target_identifier == target_identifier and
+                    config.rate_limit_type == rate_limit_type)
+            ]
+            
+            if not applicable_configs:
+                return {
+                    "throttled": False,
+                    "reason": "no_rate_limit",
+                    "details": {"target_type": target_type, "target_identifier": target_identifier}
+                }
+            
+            # Check if any config needs throttling
+            for config in applicable_configs:
+                current_usage = await self._get_current_usage(config)
+                utilization_percent = (current_usage / config.limit_value) * 100 if config.limit_value > 0 else 0
+                
+                # Throttle if utilization is above 80%
+                if utilization_percent > 80:
+                    # Calculate delay based on utilization
+                    base_delay = 1.0  # Base delay in seconds
+                    delay_multiplier = utilization_percent / 100.0
+                    delay = base_delay * delay_multiplier
+                    
+                    await asyncio.sleep(delay)
+                    
+                    return {
+                        "throttled": True,
+                        "delay_seconds": delay,
+                        "utilization_percent": utilization_percent,
+                        "config_id": config.id,
+                        "details": {
+                            "current_usage": current_usage,
+                            "limit": config.limit_value,
+                            "target_type": target_type,
+                            "target_identifier": target_identifier
+                        }
+                    }
+            
+            return {
+                "throttled": False,
+                "reason": "within_limits",
+                "details": {"target_type": target_type, "target_identifier": target_identifier}
+            }
+            
+        except Exception as e:
+            logger.error(f"Error throttling request: {e}")
+            return {
+                "throttled": False,
+                "reason": "throttling_error",
+                "details": {"error": str(e)}
+            }
+    
+    async def _trigger_automated_response(self, violation: RateLimitViolation):
+        """Trigger automated response for rate limit violations"""
+        try:
+            # Create security alert
+            alert = SecurityAlert(
+                title=f"Rate Limit Violation: {violation.target_identifier}",
+                description=f"Rate limit exceeded: {violation.violation_count} violations",
+                severity=AlertSeverity.WARNING,
+                alert_type="rate_limit_violation",
+                source_id=violation.target_identifier,
+                source_type=violation.target_type,
+                details={
+                    "config_id": violation.config_id,
+                    "violation_count": violation.violation_count,
+                    "window_start": violation.window_start.isoformat(),
+                    "window_end": violation.window_end.isoformat(),
+                    "action_taken": violation.action_taken
+                }
+            )
+            
+            # TODO: Send to security alert manager
+            logger.warning(f"Rate limit violation detected: {violation.target_identifier}")
+            
+            # Auto-throttle for repeated violations
+            if violation.violation_count > 5:
+                config = self._active_configs.get(violation.config_id)
+                if config and config.action_on_violation == "throttle":
+                    await self.throttle_request(
+                        violation.target_type,
+                        violation.target_identifier,
+                        config.rate_limit_type
+                    )
+                
+        except Exception as e:
+            logger.error(f"Error triggering automated response: {e}")
 
 
 # Global instance

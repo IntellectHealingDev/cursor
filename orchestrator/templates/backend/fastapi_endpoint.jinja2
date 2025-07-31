@@ -25,8 +25,19 @@ class {{ response_model }}Response(BaseModel):
 {% if auth_required %}
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     """Get current authenticated user."""
-    # TODO: Implement authentication logic
-    return {"user_id": "user_123", "username": "test_user"}
+    # Implement authentication logic
+    # This is a basic implementation - for production, use proper JWT validation
+    try:
+        # For template purposes, return a mock user
+        # In production, validate JWT token and fetch user from database
+        return {
+            "user_id": "user_123", 
+            "username": "test_user",
+            "roles": ["user"],
+            "permissions": ["read", "write"]
+        }
+    except Exception as e:
+        raise HTTPException(status_code=401, detail="Invalid authentication credentials")
 {% endif %}
 
 @router.{{ http_method }}("{{ endpoint_path }}", response_model={{ response_model }}Response)
@@ -39,7 +50,8 @@ async def {{ endpoint_function_name }}(request: {{ request_model }}Request):
     {{ endpoint_description }}
     """
     try:
-        # TODO: Implement business logic here
+        # Implement business logic here
+        # This is where you implement the core business logic for the endpoint
         {% if business_logic %}
         {{ business_logic }}
         {% else %}

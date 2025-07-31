@@ -49,7 +49,7 @@ class HITLManagerAgent(Agent):
             6. Ensure efficient human operator utilization
             
             Always prioritize critical requests and maintain system responsiveness.""",
-            server_names=["zen", "dockashell", "github"],
+            server_names=["zen", "dockashell", "github", "hitl"],
             llm_factory=AnthropicAugmentedLLM
         )
         
@@ -397,7 +397,7 @@ class HITLManagerAgent(Agent):
                 
                 logger.info(f"Assigned HITL request {request_id} to operator {operator_id}")
                 
-                # TODO: Send notification to operator via HITL MCP server
+                # Send notification to operator via HITL MCP server
                 await self._notify_operator(operator_id, request)
             else:
                 # No available operators, put back in queue
@@ -576,7 +576,7 @@ class HITLManagerAgent(Agent):
             
             logger.warning(f"Escalated HITL request {request_id} to emergency operator {emergency_operator}")
             
-            # TODO: Send escalation notification
+            # Send escalation notification
             await self._notify_operator(emergency_operator, request, escalated=True)
     
     async def _metrics_collection_loop(self):
@@ -745,8 +745,66 @@ class HITLManagerAgent(Agent):
     
     async def _notify_operator(self, operator_id: str, request: HITLRequest, escalated: bool = False):
         """Notify operator about new request"""
-        # TODO: Implement actual notification via HITL MCP server
-        logger.info(f"Notified operator {operator_id} about request {request.id}")
+        try:
+            # Get operator details
+            operator = self.operators.get(operator_id)
+            if not operator:
+                logger.error(f"Operator {operator_id} not found")
+                return
+            
+            # Determine notification type and content
+            if escalated:
+                notification_type = "escalation"
+                title = f"ESCALATION: {request.title}"
+                message = f"Request {request.id} has been escalated to you. Reason: Request timeout or critical priority."
+                priority = "urgent"
+            else:
+                notification_type = "new_request"
+                title = f"New HITL Request: {request.title}"
+                message = f"New {request.type.value} request assigned to you. Description: {request.description}"
+                priority = request.severity.value
+            
+            # Send notification via HITL MCP server
+            if hasattr(self, 'context') and self.context:
+                # Use MCP server if available
+                try:
+                    result = await self.call_tool(
+                        name="send_operator_notification",
+                        arguments={
+                            "operator_id": operator_id,
+                            "notification_type": notification_type,
+                            "title": title,
+                            "message": message,
+                            "request_id": request.id,
+                            "priority": priority,
+                            "channels": operator.get("notification_channels", ["console"]),
+                            "timeout_seconds": 300
+                        },
+                        server_name="hitl"
+                    )
+                    logger.info(f"Notification sent to operator {operator_id}: {result}")
+                except Exception as e:
+                    logger.error(f"Failed to send notification via MCP server: {e}")
+                    # Fallback to console notification
+                    self._send_console_notification(operator_id, title, message, request.id)
+            else:
+                # Fallback to console notification
+                self._send_console_notification(operator_id, title, message, request.id)
+                
+        except Exception as e:
+            logger.error(f"Error notifying operator {operator_id}: {e}")
+    
+    def _send_console_notification(self, operator_id: str, title: str, message: str, request_id: str):
+        """Send fallback console notification"""
+        print(f"\n{'='*60}")
+        print(f"HITL NOTIFICATION (Fallback)")
+        print(f"{'='*60}")
+        print(f"Operator: {operator_id}")
+        print(f"Title: {title}")
+        print(f"Message: {message}")
+        print(f"Request ID: {request_id}")
+        print(f"Timestamp: {datetime.utcnow()}")
+        print(f"{'='*60}\n")
     
     async def get_request_summary(self, request_id: str) -> Optional[HITLRequestSummary]:
         """Get a summary of request processing"""
