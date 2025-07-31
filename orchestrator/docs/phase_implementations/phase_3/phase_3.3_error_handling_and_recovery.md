@@ -2,7 +2,7 @@
 
 ## Overview
 
-Phase 3.3 implements a comprehensive error handling and recovery system for the Orchestrator AI project. This system provides automated error detection, analysis, recovery, and escalation capabilities to ensure system resilience and minimize human intervention.
+Phase 3.3 implements comprehensive error handling and recovery system for Orchestrator AI, providing automated error detection, analysis, recovery, and escalation capabilities to ensure system resilience.
 
 ## Implementation Status
 
@@ -21,9 +21,7 @@ Phase 3.3 implements a comprehensive error handling and recovery system for the 
 
 ### Core Components
 
-#### 1. Error Analysis Agent (`src/agents/error_analysis.py`)
-
-The Error Analysis Agent continuously monitors the centralized error log and provides intelligent error analysis and recovery capabilities.
+#### Error Analysis Agent (`src/agents/error_analysis.py`)
 
 **Key Features:**
 - **Continuous Monitoring**: Monitors error log every 30 seconds by default
@@ -50,9 +48,7 @@ ErrorCode.VALIDATION_ERROR: ["validate_input", "check_schema", "fix_format"]
 ErrorCode.TOOL_EXECUTION_FAILED: ["verify_tool", "check_permissions", "restart_service"]
 ```
 
-#### 2. Recovery Workflow (`src/workflows/recovery_workflow.py`)
-
-The Recovery Workflow implements circuit breakers, stalemate detection, and automated recovery mechanisms.
+#### Recovery Workflow (`src/workflows/recovery_workflow.py`)
 
 **Circuit Breakers:**
 - **LLM API**: Triggers after 3 failures, 120s recovery timeout
@@ -71,15 +67,7 @@ The Recovery Workflow implements circuit breakers, stalemate detection, and auto
 - **Max Cost**: 100.0 LLM token cost before cost stalemate
 - **Detection Interval**: 30 seconds between checks
 
-**Recovery Actions:**
-- **Restart Container**: Restart Docker containers
-- **Cleanup Resources**: Clean up system resources
-- **Reset Circuit Breaker**: Reset circuit breaker state
-- **Scale Resources**: Scale system resources
-
-#### 3. Error Handling Workflow (`src/workflows/error_handling_workflow.py`)
-
-The Error Handling Workflow coordinates all error handling components and provides a unified interface.
+#### Error Handling Workflow (`src/workflows/error_handling_workflow.py`)
 
 **Handling Strategies:**
 - **immediate_retry**: For transient errors
@@ -95,9 +83,7 @@ The Error Handling Workflow coordinates all error handling components and provid
 4. **Strategy Execution**: Execute the determined strategy
 5. **Metrics Update**: Update task and system metrics
 
-#### 4. Enhanced Error Handling Utilities (`src/utils/error_handling.py`)
-
-Enhanced utilities for error management and decision-making.
+#### Enhanced Error Handling Utilities (`src/utils/error_handling.py`)
 
 **New Functions:**
 - `get_retry_delay()`: Calculate retry delay with exponential backoff and jitter
@@ -182,29 +168,6 @@ print(f"Critical errors: {summary['critical_errors']}")
 print(f"Error patterns: {summary['error_patterns']}")
 ```
 
-### Custom Recovery Actions
-
-```python
-from src.workflows.recovery_workflow import RecoveryAction
-
-# Define custom recovery action
-async def custom_recovery_action(**kwargs):
-    # Custom recovery logic
-    return True
-
-# Create recovery action
-action = RecoveryAction(
-    name="custom_recovery",
-    description="Custom recovery action",
-    action=custom_recovery_action,
-    priority=1,
-    timeout=60
-)
-
-# Add to recovery workflow
-recovery_workflow.add_recovery_action(action)
-```
-
 ## Configuration
 
 ### Circuit Breaker Configuration
@@ -223,8 +186,7 @@ default_configs = [
         name="dockashell",
         failure_threshold=5,
         recovery_timeout=60
-    ),
-    # ... more configurations
+    )
 ]
 ```
 
@@ -239,20 +201,6 @@ config = StalemateConfig(
     max_cost=100.0,    # LLM token cost
     detection_interval=30  # seconds
 )
-```
-
-### Error Handling Configuration
-
-```python
-# Error severity thresholds
-CRITICAL_ERROR_THRESHOLD = 1  # Always escalate
-HIGH_ERROR_THRESHOLD = 3      # Escalate after 3 attempts
-MEDIUM_ERROR_THRESHOLD = 5    # Escalate after 5 attempts
-
-# Retry configuration
-MAX_RETRY_ATTEMPTS = 5
-BASE_RETRY_DELAY = 1.0  # seconds
-MAX_RETRY_DELAY = 60.0  # seconds
 ```
 
 ## Monitoring and Metrics
@@ -275,26 +223,11 @@ print(f"Successful recoveries: {metrics['successful_recoveries']}")
 print(f"Human escalations: {metrics['human_escalations']}")
 ```
 
-### Error Patterns
-
-```python
-# Get error patterns from analysis agent
-patterns = agent.error_patterns
-
-for pattern_key, pattern_info in patterns.items():
-    print(f"Pattern: {pattern_key}")
-    print(f"  Count: {pattern_info['count']}")
-    print(f"  First seen: {pattern_info['first_seen']}")
-    print(f"  Last seen: {pattern_info['last_seen']}")
-    print(f"  Severities: {pattern_info['severities']}")
-```
-
-## Integration with Existing Systems
+## Integration
 
 ### MCP Server Integration
 
 The error handling system integrates with all MCP servers:
-
 - **Zen**: Used for root cause analysis and debugging
 - **DockaShell**: Used for container management and recovery
 - **GitHub**: Used for bug report creation and issue tracking
@@ -315,44 +248,16 @@ class ErrorHandlingWorkflow:
         return result.__dict__
 ```
 
-### HITL Integration
-
-The system integrates with the Human-in-the-Loop (HITL) system for escalation:
-
-```python
-# TODO: Implement HITL integration
-# When should_escalate_to_human() returns True:
-# 1. Create HITL request with error details
-# 2. Generate comprehensive bug report
-# 3. Send notification to human operator
-# 4. Wait for human decision or timeout
-```
-
 ## Testing
-
-### Running Tests
 
 ```bash
 # Run all Phase 3.3 tests
-pytest orchestrator/tests/test_phase_3_3_error_handling.py -v
+pytest tests/test_phase_3_3_error_handling.py -v
 
 # Run specific test categories
-pytest orchestrator/tests/test_phase_3_3_error_handling.py::TestErrorAnalysisAgent -v
-pytest orchestrator/tests/test_phase_3_3_error_handling.py::TestRecoveryWorkflow -v
-pytest orchestrator/tests/test_phase_3_3_error_handling.py::TestErrorHandlingWorkflow -v
+pytest tests/test_phase_3_3_error_handling.py::TestErrorAnalysisAgent -v
+pytest tests/test_phase_3_3_error_handling.py::TestRecoveryWorkflow -v
 ```
-
-### Test Coverage
-
-The test suite covers:
-- ✅ Error Analysis Agent functionality
-- ✅ Circuit Breaker behavior
-- ✅ Recovery Workflow operations
-- ✅ Error Handling Workflow strategies
-- ✅ Error handling utilities
-- ✅ Integration scenarios
-- ✅ Stalemate detection
-- ✅ Metrics and monitoring
 
 ## Performance Considerations
 
@@ -371,69 +276,9 @@ The test suite covers:
 4. **Circuit Breakers**: Prevent cascading failures
 5. **Resource Limits**: Implement resource quotas
 
-### Monitoring
-
-Monitor these key metrics:
-- Error processing time
-- Recovery success rate
-- Circuit breaker trips
-- Human escalation frequency
-- System resource usage
-
-## Future Enhancements
-
-### Planned Improvements
-
-1. **Advanced Pattern Recognition**: Machine learning for error pattern detection
-2. **Predictive Analysis**: Predict errors before they occur
-3. **Automated Fixes**: Generate and apply code fixes automatically
-4. **Performance Optimization**: Reduce LLM usage and improve response times
-5. **Enhanced HITL**: Better human interaction and decision support
-
-### Integration Opportunities
-
-1. **Observability Stack**: Integration with OpenTelemetry, Jaeger, Prometheus
-2. **Security Scanning**: Integration with security tools and vulnerability scanners
-3. **Cost Optimization**: Integration with cost monitoring and optimization tools
-4. **Knowledge Base**: Integration with the Cookbook system for error resolution
-
-## Troubleshooting
-
-### Common Issues
-
-1. **Circuit Breaker Stuck Open**: Check recovery timeout and failure threshold
-2. **High Human Escalation Rate**: Review error patterns and recovery strategies
-3. **Slow Error Processing**: Check LLM response times and system resources
-4. **Recovery Action Failures**: Verify MCP server connectivity and permissions
-
-### Debugging
-
-```python
-# Enable debug logging
-import logging
-logging.getLogger("src.workflows.error_handling_workflow").setLevel(logging.DEBUG)
-
-# Check system health
-health = workflow.get_system_health()
-print(json.dumps(health, indent=2))
-
-# Check error patterns
-patterns = agent.error_patterns
-print(json.dumps(patterns, indent=2))
-```
-
 ## Conclusion
 
-Phase 3.3 provides a comprehensive error handling and recovery system that significantly improves the resilience and reliability of the Orchestrator AI system. The implementation includes:
-
-- **Automated Error Analysis**: Intelligent error triage and root cause analysis
-- **Circuit Breakers**: Prevents cascading failures and system overload
-- **Stalemate Detection**: Breaks infinite loops and resource exhaustion
-- **Automated Recovery**: Self-healing capabilities for common issues
-- **Human Escalation**: Intelligent escalation for complex problems
-- **Comprehensive Monitoring**: Full visibility into system health and performance
-
-This system ensures that the Orchestrator AI can operate autonomously while maintaining high reliability and providing appropriate human oversight when needed.
+Phase 3.3 provides a comprehensive error handling and recovery system that significantly improves the resilience and reliability of the Orchestrator AI system. The implementation includes automated error analysis, circuit breakers, stalemate detection, automated recovery, human escalation, and comprehensive monitoring. This system ensures that the Orchestrator AI can operate autonomously while maintaining high reliability and providing appropriate human oversight when needed.
 
 ## Files Created/Modified
 
@@ -442,7 +287,6 @@ This system ensures that the Orchestrator AI can operate autonomously while main
 - `src/workflows/recovery_workflow.py` - Recovery Workflow with Circuit Breakers
 - `src/workflows/error_handling_workflow.py` - Comprehensive Error Handling Workflow
 - `tests/test_phase_3_3_error_handling.py` - Comprehensive test suite
-- `docs/phase_3.3_error_handling_and_recovery.md` - This documentation
 
 ### Modified Files
 - `src/utils/error_handling.py` - Enhanced with new utilities
