@@ -7,6 +7,12 @@ import jwt
 import bcrypt
 import secrets
 from enum import Enum
+import logging
+import traceback
+from contextlib import asynccontextmanager
+
+# Configure logging
+logger = logging.getLogger(__name__)
 
 # Security configuration
 SECRET_KEY = "{{ secret_key }}"  # Should be stored in environment variables
@@ -99,6 +105,48 @@ def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
 
+# Secure error logging utility
+def log_security_error(error_id: str, error: Exception, context: str, user_id: Optional[str] = None, sensitive_data: Optional[Dict[str, Any]] = None):
+    """Log security-related errors securely without exposing sensitive information."""
+    error_details = {
+        "error_id": error_id,
+        "error_type": type(error).__name__,
+        "context": context,
+        "timestamp": datetime.utcnow().isoformat(),
+        "user_id": user_id,
+        "traceback": traceback.format_exc() if logger.isEnabledFor(logging.DEBUG) else None
+    }
+    
+    # Add non-sensitive context data
+    if sensitive_data:
+        # Filter out sensitive fields
+        safe_data = {k: v for k, v in sensitive_data.items() 
+                    if k not in ['password', 'token', 'secret', 'key', 'credential']}
+        error_details["context_data"] = safe_data
+    
+    logger.error(f"Security error in {context}: {error}, Error ID: {error_id}", extra=error_details)
+
+# Database session context manager
+@asynccontextmanager
+async def get_database_session():
+    """Context manager for database sessions with proper error handling."""
+    from src.models.database import create_database_manager
+    
+    database_url = "{{ database_url | default('sqlite+aiosqlite:///./app.db') }}"
+    db_manager = create_database_manager(database_url)
+    db_session = None
+    
+    try:
+        db_session = await db_manager.get_session()
+        yield db_session
+    except Exception as e:
+        error_id = secrets.token_urlsafe(8)
+        log_security_error(error_id, e, "database_session_creation")
+        raise
+    finally:
+        if db_session:
+            await db_session.close()
+
 # Authentication dependencies
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)) -> User:
     """Get current authenticated user with comprehensive validation."""
@@ -119,40 +167,31 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
         if username is None or user_id is None:
             raise credentials_exception
             
-        # Fetch user from database
-        from src.models.database import create_user_manager, create_database_manager
-        from sqlalchemy.ext.asyncio import AsyncSession
-        
-        # Get database session (this should be injected via dependency injection)
-        # For template purposes, we'll create a session here
-        database_url = "{{ database_url | default('sqlite+aiosqlite:///./app.db') }}"
-        db_manager = create_database_manager(database_url)
-        db_session = await db_manager.get_session()
-        
-        try:
-            user_manager = create_user_manager(db_session)
-            user = await user_manager.get_user_by_id(user_id)
-            
-            if user is None or not user.is_active:
+        # Fetch user from database with proper error handling
+        async with get_database_session() as db_session:
+            try:
+                from src.models.database import create_user_manager
+                user_manager = create_user_manager(db_session)
+                user = await user_manager.get_user_by_id(user_id)
+                
+                if user is None or not user.is_active:
+                    raise credentials_exception
+                
+                # Convert database user to API user model
+                user = User(
+                    id=user.id,
+                    username=user.username,
+                    email=user.email,
+                    role=UserRole(role),
+                    permissions=[Permission(p) for p in permissions],
+                    created_at=user.created_at
+                )
+                
+            except Exception as e:
+                # Log error securely with error_id for debugging
+                error_id = secrets.token_urlsafe(8)
+                log_security_error(error_id, e, "user_fetch", user_id, {"username": username})
                 raise credentials_exception
-            
-            # Convert database user to API user model
-            user = User(
-                id=user.id,
-                username=user.username,
-                email=user.email,
-                role=UserRole(role),
-                permissions=[Permission(p) for p in permissions],
-                created_at=user.created_at
-            )
-            
-        except Exception as e:
-            # Log error securely
-            error_id = secrets.token_urlsafe(8)
-            # TODO: Log error with error_id for debugging
-            raise credentials_exception
-        finally:
-            await db_session.close()
         
         return user
         
@@ -268,35 +307,33 @@ async def {{ endpoint_function_name }}(request: {{ request_model }}Request):
             {% endfor %}
         }
         
-        # Add audit trail
+        # Add audit trail with enhanced error handling
         audit_data = {
             "user_id": current_user.id if current_user else None,
             "action": "{{ endpoint_function_name }}",
             "timestamp": datetime.utcnow().isoformat(),
             "ip_address": "{{ '{{ request.client.host }}' if auth_required else 'N/A' }}"
         }
-        # Log audit_data to secure audit log
-        from src.models.database import create_audit_logger, AuditLogCreate, AuditLogLevel
         
-        try:
-            audit_logger = create_audit_logger(db_session)
-            await audit_logger.log_action(AuditLogCreate(
-                user_id=current_user.id if current_user else None,
-                action="{{ endpoint_function_name }}",
-                resource="{{ endpoint_path }}",
-                resource_id=request.id if hasattr(request, 'id') else None,
-                ip_address="{{ '{{ request.client.host }}' if auth_required else 'N/A' }}",
-                user_agent="{{ '{{ request.headers.get(\"user-agent\", \"N/A\") }}' if auth_required else 'N/A' }}",
-                level=AuditLogLevel.INFO,
-                details=audit_data
-            ))
-        except Exception as e:
-            # Log audit failure but don't fail the request
-            error_id = secrets.token_urlsafe(8)
-            # Log error with error_id for debugging
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.error(f"Audit logging failed in {{ endpoint_function_name }}: {e}, Error ID: {error_id}")
+        # Log audit_data to secure audit log with proper error handling
+        async with get_database_session() as db_session:
+            try:
+                from src.models.database import create_audit_logger, AuditLogCreate, AuditLogLevel
+                audit_logger = create_audit_logger(db_session)
+                await audit_logger.log_action(AuditLogCreate(
+                    user_id=current_user.id if current_user else None,
+                    action="{{ endpoint_function_name }}",
+                    resource="{{ endpoint_path }}",
+                    resource_id=request.id if hasattr(request, 'id') else None,
+                    ip_address="{{ '{{ request.client.host }}' if auth_required else 'N/A' }}",
+                    user_agent="{{ '{{ request.headers.get(\"user-agent\", \"N/A\") }}' if auth_required else 'N/A' }}",
+                    level=AuditLogLevel.INFO,
+                    details=audit_data
+                ))
+            except Exception as e:
+                # Log audit failure but don't fail the request
+                error_id = secrets.token_urlsafe(8)
+                log_security_error(error_id, e, "audit_logging", current_user.id if current_user else None, audit_data)
         {% endif %}
         
         return {{ response_model }}Response(**result)
@@ -304,24 +341,22 @@ async def {{ endpoint_function_name }}(request: {{ request_model }}Request):
     except HTTPException:
         raise
     except Exception as e:
-        # Log error securely (without exposing sensitive information)
+        # Enhanced secure error handling
         error_id = secrets.token_urlsafe(8)
-        # Log error with error_id for debugging
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.error(f"Error in {{ endpoint_function_name }}: {e}, Error ID: {error_id}")
+        log_security_error(error_id, e, "{{ endpoint_function_name }}", current_user.id if current_user else None)
         
-        # Also log to audit log if possible
+        # Also log to audit log if possible with enhanced error handling
         try:
-            from src.models.database import create_audit_logger, AuditLogCreate, AuditLogLevel
-            audit_logger = create_audit_logger(db_session)
-            await audit_logger.log_action(AuditLogCreate(
-                user_id=current_user.id if current_user else None,
-                action="{{ endpoint_function_name }}_error",
-                resource="{{ endpoint_path }}",
-                level=AuditLogLevel.ERROR,
-                details={"error_id": error_id, "error_type": type(e).__name__}
-            ))
+            async with get_database_session() as db_session:
+                from src.models.database import create_audit_logger, AuditLogCreate, AuditLogLevel
+                audit_logger = create_audit_logger(db_session)
+                await audit_logger.log_action(AuditLogCreate(
+                    user_id=current_user.id if current_user else None,
+                    action="{{ endpoint_function_name }}_error",
+                    resource="{{ endpoint_path }}",
+                    level=AuditLogLevel.ERROR,
+                    details={"error_id": error_id, "error_type": type(e).__name__}
+                ))
         except Exception as audit_error:
             logger.error(f"Failed to log audit entry: {audit_error}")
         
@@ -358,50 +393,46 @@ async def logout(
     current_user: User = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials = Depends(security)
 ):
-    """Logout user and invalidate tokens."""
+    """Logout user and invalidate tokens with enhanced error handling."""
     try:
-        # Add token to blacklist
-        from src.models.database import create_token_manager, create_user_manager, create_database_manager
-        
-        database_url = "{{ database_url | default('sqlite+aiosqlite:///./app.db') }}"
-        db_manager = create_database_manager(database_url)
-        db_session = await db_manager.get_session()
-        
-        try:
-            # Blacklist the current token
-            token_manager = create_token_manager(db_session, SECRET_KEY)
-            await token_manager.blacklist_token(
-                credentials.credentials, 
-                current_user.id, 
-                reason="logout"
-            )
-            
-            # Update user's last_logout timestamp
-            user_manager = create_user_manager(db_session)
-            await user_manager.update_last_logout(current_user.id)
-            
-            # Log the logout action
-            from src.models.database import create_audit_logger, AuditLogCreate, AuditLogLevel
-            audit_logger = create_audit_logger(db_session)
-            await audit_logger.log_action(AuditLogCreate(
-                user_id=current_user.id,
-                action="user_logout",
-                resource="auth",
-                level=AuditLogLevel.INFO,
-                details={"logout_method": "api"}
-            ))
-            
-        finally:
-            await db_session.close()
+        # Add token to blacklist with proper database session management
+        async with get_database_session() as db_session:
+            try:
+                from src.models.database import create_token_manager, create_user_manager, create_audit_logger, AuditLogCreate, AuditLogLevel
+                
+                # Blacklist the current token
+                token_manager = create_token_manager(db_session, SECRET_KEY)
+                await token_manager.blacklist_token(
+                    credentials.credentials, 
+                    current_user.id, 
+                    reason="logout"
+                )
+                
+                # Update user's last_logout timestamp
+                user_manager = create_user_manager(db_session)
+                await user_manager.update_last_logout(current_user.id)
+                
+                # Log the logout action
+                audit_logger = create_audit_logger(db_session)
+                await audit_logger.log_action(AuditLogCreate(
+                    user_id=current_user.id,
+                    action="user_logout",
+                    resource="auth",
+                    level=AuditLogLevel.INFO,
+                    details={"logout_method": "api"}
+                ))
+                
+            except Exception as e:
+                error_id = secrets.token_urlsafe(8)
+                log_security_error(error_id, e, "logout_processing", current_user.id)
+                # Don't fail the logout, but log the error
         
         return {"message": "Successfully logged out"}
         
     except Exception as e:
-        # Log error but don't fail the logout
+        # Enhanced error handling for logout
         error_id = secrets.token_urlsafe(8)
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.error(f"Error during logout: {e}, Error ID: {error_id}")
+        log_security_error(error_id, e, "logout", current_user.id if current_user else None)
         return {"message": "Logout completed with warnings"}
 
 # Health check endpoint

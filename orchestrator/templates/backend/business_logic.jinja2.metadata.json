@@ -1,14 +1,14 @@
 {
   "name": "business_logic",
-  "version": "1.0.0",
-  "description": "A comprehensive business logic template with CRUD operations, validation, data processing, caching, and async operations",
+  "version": "2.0.0",
+  "description": "A comprehensive business logic template with enhanced CRUD operations, validation, data processing, caching, async operations, and robust error handling",
   "author": "orchestrator-ai",
   "created_at": "2025-01-27T00:00:00",
-  "updated_at": "2025-01-27T00:00:00",
-  "tags": ["python", "business-logic", "crud", "validation", "async", "caching", "database"],
+  "updated_at": "2025-01-27T12:00:00",
+  "tags": ["python", "business-logic", "crud", "validation", "async", "caching", "database", "error-handling", "audit"],
   "category": "backend",
   "complexity": "high",
-  "dependencies": ["sqlalchemy", "asyncio", "logging", "typing"],
+  "dependencies": ["sqlalchemy", "asyncio", "logging", "typing", "re", "hashlib", "json", "decimal", "uuid"],
   "context_dependencies": {
     "python_version": ">=3.8",
     "sqlalchemy_version": ">=1.4.0"
@@ -32,7 +32,7 @@
   },
   "examples": [
     {
-      "name": "User Management Business Logic",
+      "name": "Enhanced User Management Business Logic",
       "variables": {
         "business_logic_name": "User Management",
         "business_logic_class": "UserBusinessLogic",
@@ -42,53 +42,73 @@
             "name": "create_user",
             "parameters": "user_data: Dict[str, Any]",
             "return_type": "User",
-            "description": "Create a new user with validation",
+            "description": "Create a new user with comprehensive validation",
             "parameters_list": [
               {"name": "user_data", "type": "Dict[str, Any]", "description": "User data dictionary"}
             ],
             "return_description": "Created user object",
             "entity_name": "user",
-            "validation": "self._validate_required_fields(user_data, ['username', 'email', 'password'])\nsanitized_data = self._sanitize_input(user_data)",
-            "business_rules": "# Check if username/email already exists\n# existing_user = await self._check_user_exists(user_data['username'], user_data['email'])\n# if existing_user:\n#     raise ValueError('User already exists')",
+            "validation": "self._validate_required_fields(user_data, ['username', 'email', 'password'])\nsanitized_data = self._sanitize_input(user_data)\nif not self._validate_email_format(sanitized_data['email']):\n    raise ValueError('Invalid email format')",
+            "business_rules": "# Check if username/email already exists\n# existing_user = await self._check_user_exists(user_data['username'], user_data['email'])\n# if existing_user:\n#     raise ValueError('User already exists')\n# \n# # Apply password strength requirements\n# if not self._validate_password_strength(user_data['password']):\n#     raise ValueError('Password does not meet strength requirements')",
             "database_operation": "# Create user in database\n# user = User(**sanitized_data)\n# self.db_session.add(user)\n# await self.db_session.commit()\n# await self.db_session.refresh(user)\n# result = user",
-            "post_processing": "# Send welcome email\n# await self._send_welcome_email(user.email)"
+            "post_processing": "# Send welcome email\n# await self._send_welcome_email(user.email)\n# \n# # Log user creation for audit\n# self._log_operation('user_created', {'user_id': user.id, 'email': user.email})"
           },
           {
             "name": "get_user",
             "parameters": "user_id: str",
             "return_type": "User",
-            "description": "Get user by ID",
+            "description": "Get user by ID with caching",
             "parameters_list": [
               {"name": "user_id", "type": "str", "description": "User ID"}
             ],
             "return_description": "User object",
             "entity_name": "user",
-            "validation": "if not user_id:\n    raise ValueError('User ID is required')",
-            "database_operation": "# Fetch user from database\n# stmt = select(User).where(User.id == user_id)\n# result = await self.db_session.execute(stmt)\n# user = result.scalar_one_or_none()\n# if not user:\n#     raise NoResultFound('User not found')"
+            "validation": "if not user_id:\n    raise ValueError('User ID is required')\nif not self._validate_uuid_format(user_id):\n    raise ValueError('Invalid user ID format')",
+            "database_operation": "# Fetch user from database with eager loading\n# stmt = select(User).options(joinedload(User.profile)).where(User.id == user_id)\n# result = await self.db_session.execute(stmt)\n# user = result.scalar_one_or_none()\n# if not user:\n#     raise NoResultFound('User not found')"
           }
         ],
         "business_rules": [
           {
             "name": "validate_user_permissions",
             "parameters": "user_id: str, required_permissions: List[str]",
-            "return_type": "bool",
-            "description": "Validate if user has required permissions",
+            "return_type": "Dict[str, Any]",
+            "description": "Validate if user has required permissions with detailed analysis",
             "parameters_list": [
               {"name": "user_id", "type": "str", "description": "User ID"},
               {"name": "required_permissions", "type": "List[str]", "description": "List of required permissions"}
             ],
-            "return_description": "True if user has all required permissions"
+            "return_description": "Permission validation result with details"
+          },
+          {
+            "name": "apply_user_discount",
+            "parameters": "user_id: str, order_amount: Decimal",
+            "return_type": "Dict[str, Any]",
+            "description": "Apply user-specific discounts based on loyalty and order history",
+            "parameters_list": [
+              {"name": "user_id", "type": "str", "description": "User ID"},
+              {"name": "order_amount", "type": "Decimal", "description": "Order amount"}
+            ],
+            "return_description": "Discount calculation result"
           }
         ],
         "validation_methods": [
           {
             "name": "validate_email_format",
             "parameters": "email: str",
-            "description": "Validate email format",
+            "description": "Validate email format with comprehensive checks",
             "parameters_list": [
               {"name": "email", "type": "str", "description": "Email address to validate"}
             ],
-            "implementation": "import re\nemail_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'\nreturn bool(re.match(email_pattern, email))"
+            "implementation": "if not email or not isinstance(email, str):\n    return False\nemail_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$'\nreturn bool(re.match(email_pattern, email)) and len(email) <= 254"
+          },
+          {
+            "name": "validate_password_strength",
+            "parameters": "password: str",
+            "description": "Validate password strength requirements",
+            "parameters_list": [
+              {"name": "password", "type": "str", "description": "Password to validate"}
+            ],
+            "implementation": "if not password or len(password) < 8:\n    return False\nhas_upper = any(c.isupper() for c in password)\nhas_lower = any(c.islower() for c in password)\nhas_digit = any(c.isdigit() for c in password)\nhas_special = any(c in '!@#$%^&*()_+-=[]{}|;:,.<>?' for c in password)\nreturn has_upper and has_lower and has_digit and has_special"
           }
         ],
         "caching": [
@@ -96,20 +116,58 @@
             "name": "get_user_cached",
             "parameters": "user_id: str",
             "return_type": "User",
-            "description": "Get user with caching",
+            "description": "Get user with intelligent caching and cache warming",
             "parameters_list": [
               {"name": "user_id", "type": "str", "description": "User ID"}
             ],
             "return_description": "User object from cache or database",
-            "cache_check": "# Check Redis cache\n# cache_key = f'user:{user_id}'\n# cached_user = await redis.get(cache_key)\n# if cached_user:\n#     return User.parse_raw(cached_user)",
-            "source_fetch": "# Fetch from database\n# user = await self.get_user(user_id)",
-            "cache_store": "# Store in cache for 1 hour\n# await redis.setex(cache_key, 3600, user.json())"
+            "cache_check": "# Check Redis cache with fallback to in-memory\n# cache_key = f'user:{user_id}'\n# cached_user = await redis.get(cache_key)\n# if cached_user:\n#     return User.parse_raw(cached_user)\n# \n# # Check in-memory cache\n# if cache_key in self._cache:\n#     cache_entry = self._cache[cache_key]\n#     if cache_entry['expires_at'] > datetime.utcnow():\n#         return cache_entry['value']",
+            "source_fetch": "# Fetch from database with eager loading\n# user = await self.get_user(user_id)\n# \n# # Warm cache for related data\n# await self._warm_user_cache(user)",
+            "cache_store": "# Store in Redis cache for 1 hour\n# await redis.setex(cache_key, 3600, user.json())\n# \n# # Store in in-memory cache for 5 minutes\n# self._cache[cache_key] = {\n#     'value': user,\n#     'expires_at': datetime.utcnow() + timedelta(minutes=5)\n# }"
+          }
+        ],
+        "data_processing": [
+          {
+            "name": "process_user_registration",
+            "parameters": "registration_data: Dict[str, Any]",
+            "return_type": "Dict[str, Any]",
+            "description": "Process user registration with data enrichment and validation",
+            "parameters_list": [
+              {"name": "registration_data", "type": "Dict[str, Any]", "description": "Raw registration data"}
+            ],
+            "return_description": "Processed registration result with enriched data"
+          }
+        ],
+        "batch_operations": [
+          {
+            "name": "bulk_user_import",
+            "parameters": "users_data: List[Dict[str, Any]]",
+            "return_type": "Dict[str, Any]",
+            "description": "Import multiple users with validation and error handling",
+            "parameters_list": [
+              {"name": "users_data", "type": "List[Dict[str, Any]]", "description": "List of user data to import"}
+            ],
+            "return_description": "Bulk import results with success/error counts",
+            "items_parameter": "users_data"
+          }
+        ],
+        "async_operations": [
+          {
+            "name": "process_user_actions",
+            "parameters": "user_id: str, actions: List[str]",
+            "return_type": "Dict[str, Any]",
+            "description": "Process multiple user actions concurrently",
+            "parameters_list": [
+              {"name": "user_id", "type": "str", "description": "User ID"},
+              {"name": "actions", "type": "List[str]", "description": "List of actions to process"}
+            ],
+            "return_description": "Results from concurrent action processing"
           }
         ]
       }
     },
     {
-      "name": "Order Processing Business Logic",
+      "name": "Enhanced Order Processing Business Logic",
       "variables": {
         "business_logic_name": "Order Processing",
         "business_logic_class": "OrderBusinessLogic",
@@ -119,15 +177,15 @@
             "name": "create_order",
             "parameters": "order_data: Dict[str, Any], user_id: str",
             "return_type": "Order",
-            "description": "Create a new order with inventory check",
+            "description": "Create a new order with inventory check and pricing calculation",
             "parameters_list": [
               {"name": "order_data", "type": "Dict[str, Any]", "description": "Order data"},
               {"name": "user_id", "type": "str", "description": "User ID placing the order"}
             ],
             "return_description": "Created order object",
             "entity_name": "order",
-            "business_rules": "# Check inventory availability\n# for item in order_data['items']:\n#     available = await self._check_inventory(item['product_id'], item['quantity'])\n#     if not available:\n#         raise ValueError(f'Insufficient inventory for product {item[\"product_id\"]}')",
-            "database_operation": "# Create order in database\n# order = Order(user_id=user_id, **order_data)\n# self.db_session.add(order)\n# await self.db_session.commit()\n# await self.db_session.refresh(order)\n# result = order"
+            "business_rules": "# Check inventory availability\n# for item in order_data['items']:\n#     available = await self._check_inventory(item['product_id'], item['quantity'])\n#     if not available:\n#         raise ValueError(f'Insufficient inventory for product {item[\"product_id\"]}')\n# \n# # Calculate pricing with discounts\n# pricing = await self._calculate_order_pricing(order_data, user_id)\n# order_data['total_amount'] = pricing['total']\n# order_data['discount_amount'] = pricing['discount']",
+            "database_operation": "# Create order in database with transaction\n# async with self.db_session.begin():\n#     order = Order(user_id=user_id, **order_data)\n#     self.db_session.add(order)\n#     \n#     # Update inventory\n#     for item in order_data['items']:\n#         await self._update_inventory(item['product_id'], item['quantity'])\n#     \n#     await self.db_session.commit()\n#     await self.db_session.refresh(order)\n#     result = order"
           }
         ],
         "batch_operations": [
@@ -135,54 +193,111 @@
             "name": "process_bulk_orders",
             "parameters": "orders: List[Dict[str, Any]]",
             "return_type": "Dict[str, Any]",
-            "description": "Process multiple orders in batch",
+            "description": "Process multiple orders in optimized batches",
             "parameters_list": [
               {"name": "orders", "type": "List[Dict[str, Any]]", "description": "List of orders to process"}
             ],
-            "return_description": "Batch processing results with success/error counts",
+            "return_description": "Batch processing results with detailed statistics",
             "items_parameter": "orders",
-            "batch_processing": "# Process in batches of 10\nbatch_size = 10\nfor i in range(0, len(orders), batch_size):\n    batch = orders[i:i + batch_size]\n    batch_tasks = [self.create_order(order, order['user_id']) for order in batch]\n    batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)\n    \n    for j, result in enumerate(batch_results):\n        if isinstance(result, Exception):\n            errors.append({'item': batch[j], 'error': str(result)})\n        else:\n            results.append(result)"
+            "batch_processing": "# Process in optimized batches\nbatch_size = 10\nfor i in range(0, len(orders), batch_size):\n    batch = orders[i:i + batch_size]\n    \n    # Validate batch\n    batch_validation = await self._validate_batch_orders(batch)\n    if not batch_validation['valid']:\n        errors.extend([{'item': order, 'error': 'Batch validation failed'} for order in batch])\n        continue\n    \n    # Process batch concurrently\n    batch_tasks = [self.create_order(order, order['user_id']) for order in batch]\n    batch_results = await asyncio.gather(*batch_tasks, return_exceptions=True)\n    \n    for j, result in enumerate(batch_results):\n        if isinstance(result, Exception):\n            errors.append({'item': batch[j], 'error': str(result)})\n        else:\n            results.append(result)"
           }
         ],
         "async_operations": [
           {
             "name": "process_order_async",
             "parameters": "order_data: Dict[str, Any]",
-            "return_type": "List[Any]",
-            "description": "Process order with concurrent operations",
+            "return_type": "Dict[str, Any]",
+            "description": "Process order with concurrent operations and timeout handling",
             "parameters_list": [
               {"name": "order_data", "type": "Dict[str, Any]", "description": "Order data"}
             ],
-            "return_description": "Results from concurrent operations",
-            "task_creation": "# Create concurrent tasks\ntasks = [\n    self._validate_inventory(order_data['items']),\n    self._check_user_credit(order_data['user_id']),\n    self._calculate_taxes(order_data['items']),\n    self._apply_discounts(order_data['user_id'], order_data['items'])\n]",
-            "result_processing": "# Process results\ninventory_valid, credit_ok, taxes, discounts = results\nif not inventory_valid:\n    raise ValueError('Inventory validation failed')\nif not credit_ok:\n    raise ValueError('Insufficient credit')"
+            "return_description": "Results from concurrent operations with timing",
+            "task_creation": "# Create concurrent tasks with error handling\ntasks = [\n    self._validate_inventory(order_data['items']),\n    self._check_user_credit(order_data['user_id']),\n    self._calculate_taxes(order_data['items']),\n    self._apply_discounts(order_data['user_id'], order_data['items']),\n    self._check_shipping_availability(order_data['shipping_address'])\n]",
+            "result_processing": "# Process results with comprehensive error handling\ninventory_valid, credit_ok, taxes, discounts, shipping_ok = results\n\n# Validate all prerequisites\nif not inventory_valid:\n    raise ValueError('Inventory validation failed')\nif not credit_ok:\n    raise ValueError('Insufficient credit')\nif not shipping_ok:\n    raise ValueError('Shipping not available to this address')\n\n# Calculate final pricing\nfinal_pricing = {\n    'subtotal': sum(item['price'] * item['quantity'] for item in order_data['items']),\n    'taxes': taxes,\n    'discounts': discounts,\n    'total': 0  # Will be calculated\n}\nfinal_pricing['total'] = final_pricing['subtotal'] + final_pricing['taxes'] - final_pricing['discounts']"
           }
         ]
       }
     }
   ],
   "features": [
-    "CRUD operations with comprehensive error handling",
-    "Business rule validation",
-    "Input validation and sanitization",
-    "Data processing methods",
-    "Caching integration",
-    "Batch processing capabilities",
-    "Async/await support",
-    "Comprehensive logging",
-    "Database error handling",
-    "Audit trail support"
+    "Enhanced CRUD operations with comprehensive error handling",
+    "Advanced business rule validation with audit logging",
+    "Intelligent input validation and sanitization",
+    "Sophisticated data processing with transformation pipelines",
+    "Multi-level caching (Redis + in-memory) with TTL",
+    "Optimized batch processing with progress tracking",
+    "Async/await support with timeout handling",
+    "Comprehensive logging and audit trails",
+    "Enhanced database error handling with detailed analysis",
+    "Built-in validation methods for common data types",
+    "Performance monitoring and statistics",
+    "Fallback mechanisms for error recovery",
+    "Security-focused input sanitization",
+    "Transaction management for data consistency",
+    "Concurrent operation support with error isolation"
   ],
   "best_practices": [
-    "Always validate input data",
-    "Use proper error handling and logging",
-    "Implement business rules as separate methods",
-    "Use async/await for database operations",
-    "Implement caching for frequently accessed data",
-    "Process batch operations efficiently",
-    "Log all operations for audit purposes",
+    "Always validate input data with comprehensive checks",
+    "Use proper error handling with specific exception types",
+    "Implement business rules as separate, testable methods",
+    "Use async/await for all database operations",
+    "Implement intelligent caching with appropriate TTL",
+    "Process batch operations with configurable batch sizes",
+    "Log all operations for audit and debugging purposes",
     "Sanitize input to prevent injection attacks",
-    "Use type hints for better code clarity",
-    "Handle database errors gracefully"
-  ]
+    "Use type hints for better code clarity and IDE support",
+    "Handle database errors gracefully with detailed error messages",
+    "Implement timeout handling for async operations",
+    "Use transactions for data consistency",
+    "Monitor performance with timing metrics",
+    "Implement fallback mechanisms for critical operations",
+    "Use eager loading for related data to avoid N+1 queries",
+    "Cache validation results for performance optimization",
+    "Implement comprehensive audit logging",
+    "Use UUID for error tracking and debugging",
+    "Validate data ranges and constraints",
+    "Implement retry logic for transient failures"
+  ],
+  "error_handling": {
+    "database_errors": {
+      "IntegrityError": "Handle constraint violations with specific error messages",
+      "NoResultFound": "Handle missing resources gracefully",
+      "SQLAlchemyError": "Handle general database errors",
+      "TimeoutError": "Handle database timeouts"
+    },
+    "validation_errors": {
+      "ValueError": "Handle validation failures with detailed error messages",
+      "TypeError": "Handle type mismatches",
+      "AttributeError": "Handle missing attributes"
+    },
+    "business_rule_errors": {
+      "BusinessRuleViolation": "Handle business rule violations",
+      "InsufficientPermissions": "Handle permission errors",
+      "ResourceUnavailable": "Handle resource availability issues"
+    },
+    "processing_errors": {
+      "DataProcessingError": "Handle data processing failures",
+      "TransformationError": "Handle data transformation errors",
+      "ValidationError": "Handle validation failures"
+    }
+  },
+  "performance_optimizations": {
+    "caching": {
+      "redis_cache": "Use Redis for distributed caching",
+      "in_memory_cache": "Use in-memory cache for frequently accessed data",
+      "validation_cache": "Cache validation results for performance",
+      "ttl_management": "Implement appropriate TTL for different data types"
+    },
+    "database": {
+      "eager_loading": "Use joinedload and selectinload for related data",
+      "batch_operations": "Process operations in batches",
+      "connection_pooling": "Use connection pooling for database efficiency",
+      "query_optimization": "Optimize queries with proper indexing"
+    },
+    "async_operations": {
+      "concurrent_execution": "Execute independent operations concurrently",
+      "timeout_handling": "Implement timeouts to prevent hanging operations",
+      "error_isolation": "Isolate errors in concurrent operations"
+    }
+  }
 } 

@@ -58,6 +58,7 @@ class TemplateValidationResult(BaseModel):
     errors: List[str] = Field(default_factory=list, description="Validation errors")
     warnings: List[str] = Field(default_factory=list, description="Validation warnings")
     metadata: Optional[TemplateMetadata] = Field(None, description="Template metadata")
+    quality_metrics: Optional[Dict[str, Any]] = Field(None, description="Quality metrics from validation")
 
 
 @dataclass

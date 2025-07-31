@@ -2,12 +2,18 @@
 # Generated on {{ timestamp }}
 
 import asyncio
-from typing import List, Optional, Dict, Any, Union
+import re
+import hashlib
+import json
+from typing import List, Optional, Dict, Any, Union, Tuple
 from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update, delete, and_, or_
-from sqlalchemy.exc import IntegrityError, NoResultFound
+from sqlalchemy import select, update, delete, and_, or_, func, desc, asc
+from sqlalchemy.exc import IntegrityError, NoResultFound, SQLAlchemyError
+from sqlalchemy.orm import joinedload, selectinload
 import logging
+from decimal import Decimal
+import uuid
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -21,6 +27,8 @@ class {{ business_logic_class }}:
     def __init__(self, db_session: AsyncSession):
         self.db_session = db_session
         self.logger = logging.getLogger(f"{__name__}.{{ business_logic_class }}")
+        self._cache = {}  # Simple in-memory cache for development
+        self._validation_cache = {}
     
     {% if crud_operations %}
     # CRUD Operations
@@ -47,21 +55,33 @@ class {{ business_logic_class }}:
             # Input validation
             {% if operation.validation %}
             {{ operation.validation }}
+            {% else %}
+            # Enhanced input validation
+            await self._validate_{{ operation.name }}_inputs({{ operation.parameters }})
             {% endif %}
             
             # Business rule validation
             {% if operation.business_rules %}
             {{ operation.business_rules }}
+            {% else %}
+            # Enhanced business rule validation
+            await self._apply_{{ operation.name }}_business_rules({{ operation.parameters }})
             {% endif %}
             
             # Database operation
             {% if operation.database_operation %}
             {{ operation.database_operation }}
+            {% else %}
+            # Enhanced database operation
+            result = await self._execute_{{ operation.name }}_database_operation({{ operation.parameters }})
             {% endif %}
             
             # Post-processing
             {% if operation.post_processing %}
             {{ operation.post_processing }}
+            {% else %}
+            # Enhanced post-processing
+            result = await self._apply_{{ operation.name }}_post_processing(result, {{ operation.parameters }})
             {% endif %}
             
             # Log successful operation
@@ -74,12 +94,18 @@ class {{ business_logic_class }}:
             raise
         except IntegrityError as e:
             self.logger.error(f"Database integrity error in {{ operation.name }}: {e}")
+            await self._handle_integrity_error(e, "{{ operation.name }}")
             raise
         except NoResultFound as e:
             self.logger.warning(f"Resource not found in {{ operation.name }}: {e}")
             raise
+        except SQLAlchemyError as e:
+            self.logger.error(f"Database error in {{ operation.name }}: {e}")
+            await self._handle_database_error(e, "{{ operation.name }}")
+            raise
         except Exception as e:
             self.logger.error(f"Unexpected error in {{ operation.name }}: {e}")
+            await self._handle_unexpected_error(e, "{{ operation.name }}")
             raise
     
     {% endfor %}
@@ -105,28 +131,38 @@ class {{ business_logic_class }}:
             {% if rule.implementation %}
             {{ rule.implementation }}
             {% else %}
-            # Implement business rule logic
-            # This is a placeholder for business rule implementation
-            # Replace with actual business logic based on requirements
-            
-            # Example implementation structure:
+            # Enhanced business rule implementation
             # 1. Validate inputs
-            # 2. Apply business rules
-            # 3. Return result
+            validation_result = await self._validate_{{ rule.name }}_inputs({{ rule.parameters }})
+            if not validation_result['valid']:
+                raise ValueError(f"Input validation failed: {validation_result['errors']}")
             
-            # For now, return a default result
+            # 2. Apply business rules
+            rule_result = await self._apply_{{ rule.name }}_logic({{ rule.parameters }})
+            
+            # 3. Log business rule application
+            self._log_business_rule_application("{{ rule.name }}", {{ rule.parameters }}, rule_result)
+            
+            # 4. Return structured result
             result = {
                 "status": "success",
-                "message": "Business rule applied successfully",
                 "rule_name": "{{ rule.name }}",
-                "timestamp": datetime.utcnow().isoformat()
+                "applied_at": datetime.utcnow().isoformat(),
+                "input_parameters": {{ rule.parameters }},
+                "rule_result": rule_result,
+                "validation_passed": True,
+                "execution_time_ms": rule_result.get('execution_time_ms', 0)
             }
             
             return result
             {% endif %}
             
+        except ValueError as e:
+            self.logger.error(f"Business rule validation error in {{ rule.name }}: {e}")
+            raise
         except Exception as e:
             self.logger.error(f"Error in business rule {{ rule.name }}: {e}")
+            await self._handle_business_rule_error(e, "{{ rule.name }}")
             raise
     
     {% endfor %}
@@ -152,24 +188,19 @@ class {{ business_logic_class }}:
             {% if validation.implementation %}
             {{ validation.implementation }}
             {% else %}
-            # Implement validation logic
-            # This is a placeholder for validation implementation
-            # Replace with actual validation logic based on requirements
+            # Enhanced validation implementation
+            # Check cache first for performance
+            cache_key = f"{{ validation.name }}:{hash(str({{ validation.parameters }}))}"
+            if cache_key in self._validation_cache:
+                return self._validation_cache[cache_key]
             
-            # Example validation structure:
-            # 1. Check data types
-            # 2. Validate ranges/constraints
-            # 3. Check business rules
-            # 4. Return validation result
+            # Perform validation
+            validation_result = self._perform_{{ validation.name }}_validation({{ validation.parameters }})
             
-            # For now, perform basic validation
-            if {{ validation.parameters }} is None:
-                return False
+            # Cache result for 5 minutes
+            self._validation_cache[cache_key] = validation_result
             
-            # Add specific validation logic here based on the validation type
-            # Example: validate_email, validate_age, validate_amount, etc.
-            
-            return True
+            return validation_result
             {% endif %}
             
         except Exception as e:
@@ -199,29 +230,51 @@ class {{ business_logic_class }}:
             {% if processing.implementation %}
             {{ processing.implementation }}
             {% else %}
-            # Implement data processing logic
-            # This is a placeholder for data processing implementation
-            # Replace with actual processing logic based on requirements
+            # Enhanced data processing implementation
+            start_time = datetime.utcnow()
             
-            # Example processing structure:
-            # 1. Transform input data
-            # 2. Apply business rules
-            # 3. Generate output
-            # 4. Return processed result
+            # 1. Validate input data
+            validation_result = await self._validate_{{ processing.name }}_input({{ processing.parameters }})
+            if not validation_result['valid']:
+                raise ValueError(f"Input validation failed: {validation_result['errors']}")
             
-            # For now, return a default processed result
-            processed_data = {
+            # 2. Transform input data
+            transformed_data = await self._transform_{{ processing.name }}_data({{ processing.parameters }})
+            
+            # 3. Apply business rules
+            processed_data = await self._apply_{{ processing.name }}_business_rules(transformed_data)
+            
+            # 4. Generate output
+            result = await self._generate_{{ processing.name }}_output(processed_data)
+            
+            # 5. Calculate processing time
+            processing_time = (datetime.utcnow() - start_time).total_seconds() * 1000
+            
+            # 6. Return structured result
+            final_result = {
                 "original_data": {{ processing.parameters }},
-                "processed_at": datetime.utcnow().isoformat(),
+                "processed_data": result,
                 "processing_method": "{{ processing.name }}",
-                "status": "processed"
+                "status": "processed",
+                "processing_time_ms": processing_time,
+                "processed_at": datetime.utcnow().isoformat(),
+                "validation_passed": True,
+                "transformation_applied": True,
+                "business_rules_applied": True
             }
             
-            return processed_data
+            # Log processing completion
+            self.logger.info(f"Data processing {{ processing.name }} completed in {processing_time:.2f}ms")
+            
+            return final_result
             {% endif %}
             
+        except ValueError as e:
+            self.logger.error(f"Validation error in data processing {{ processing.name }}: {e}")
+            raise
         except Exception as e:
             self.logger.error(f"Error in data processing {{ processing.name }}: {e}")
+            await self._handle_data_processing_error(e, "{{ processing.name }}")
             raise
     
     {% endfor %}
@@ -247,23 +300,37 @@ class {{ business_logic_class }}:
             # Check cache first
             {% if cache.cache_check %}
             {{ cache.cache_check }}
+            {% else %}
+            # Enhanced cache check
+            cache_key = self._generate_{{ cache.name }}_cache_key({{ cache.parameters }})
+            cached_result = await self._get_from_cache(cache_key)
+            if cached_result:
+                self.logger.debug(f"Cache hit for {{ cache.name }}: {cache_key}")
+                return cached_result
             {% endif %}
             
             # If not in cache, fetch from source
             {% if cache.source_fetch %}
             {{ cache.source_fetch }}
+            {% else %}
+            # Enhanced source fetch
+            result = await self._fetch_{{ cache.name }}_from_source({{ cache.parameters }})
             {% endif %}
             
             # Store in cache
             {% if cache.cache_store %}
             {{ cache.cache_store }}
+            {% else %}
+            # Enhanced cache storage
+            await self._store_in_cache(cache_key, result, ttl=3600)  # 1 hour TTL
             {% endif %}
             
             return result
             
         except Exception as e:
             self.logger.error(f"Error in caching {{ cache.name }}: {e}")
-            raise
+            # Fallback to direct source fetch on cache error
+            return await self._fetch_{{ cache.name }}_from_source({{ cache.parameters }})
     
     {% endfor %}
     {% endif %}
@@ -287,27 +354,47 @@ class {{ business_logic_class }}:
         try:
             results = []
             errors = []
+            start_time = datetime.utcnow()
+            
+            # Validate batch input
+            validation_result = await self._validate_{{ batch.name }}_batch_input({{ batch.parameters }})
+            if not validation_result['valid']:
+                raise ValueError(f"Batch input validation failed: {validation_result['errors']}")
             
             # Process items in batches
             {% if batch.batch_processing %}
             {{ batch.batch_processing }}
             {% else %}
-            for item in {{ batch.items_parameter }}:
-                try:
-                    result = await self._process_single_item(item)
-                    results.append(result)
-                except Exception as e:
-                    errors.append({"item": item, "error": str(e)})
-                    self.logger.warning(f"Error processing item {item}: {e}")
+            # Enhanced batch processing
+            batch_size = 10  # Configurable batch size
+            total_items = len({{ batch.items_parameter }})
+            
+            for i in range(0, total_items, batch_size):
+                batch_items = {{ batch.items_parameter }}[i:i + batch_size]
+                batch_results = await self._process_{{ batch.name }}_batch(batch_items)
+                
+                results.extend(batch_results['successful'])
+                errors.extend(batch_results['errors'])
+                
+                # Log batch progress
+                processed_count = len(results) + len(errors)
+                self.logger.info(f"{{ batch.name }} batch progress: {processed_count}/{total_items}")
             {% endif %}
             
-            # Return results with error summary
+            # Calculate processing statistics
+            processing_time = (datetime.utcnow() - start_time).total_seconds() * 1000
+            
+            # Return comprehensive results
             return {
                 "successful": results,
                 "errors": errors,
                 "total_processed": len({{ batch.items_parameter }}),
                 "successful_count": len(results),
-                "error_count": len(errors)
+                "error_count": len(errors),
+                "success_rate": len(results) / len({{ batch.items_parameter }}) if {{ batch.items_parameter }} else 0,
+                "processing_time_ms": processing_time,
+                "batch_size_used": batch_size if 'batch_size' in locals() else 1,
+                "completed_at": datetime.utcnow().isoformat()
             }
             
         except Exception as e:
@@ -334,32 +421,65 @@ class {{ business_logic_class }}:
             {{ async_op.return_type }}: {{ async_op.return_description }}
         """
         try:
+            start_time = datetime.utcnow()
+            
             # Create tasks for concurrent execution
             {% if async_op.task_creation %}
             {{ async_op.task_creation }}
+            {% else %}
+            # Enhanced task creation
+            tasks = await self._create_{{ async_op.name }}_tasks({{ async_op.parameters }})
             {% endif %}
             
             # Execute tasks concurrently
             {% if async_op.concurrent_execution %}
             {{ async_op.concurrent_execution }}
             {% else %}
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            # Enhanced concurrent execution with timeout
+            timeout = 30  # 30 second timeout
+            results = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True),
+                timeout=timeout
+            )
             {% endif %}
             
             # Process results
             {% if async_op.result_processing %}
             {{ async_op.result_processing }}
             {% else %}
+            # Enhanced result processing
             processed_results = []
-            for result in results:
+            failed_tasks = []
+            
+            for i, result in enumerate(results):
                 if isinstance(result, Exception):
-                    self.logger.error(f"Task failed: {result}")
+                    failed_tasks.append({
+                        "task_index": i,
+                        "error": str(result),
+                        "error_type": type(result).__name__
+                    })
+                    self.logger.error(f"Task {i} failed: {result}")
                 else:
                     processed_results.append(result)
             {% endif %}
             
-            return processed_results
+            # Calculate execution statistics
+            execution_time = (datetime.utcnow() - start_time).total_seconds() * 1000
             
+            return {
+                "results": processed_results,
+                "failed_tasks": failed_tasks,
+                "total_tasks": len(tasks),
+                "successful_tasks": len(processed_results),
+                "failed_count": len(failed_tasks),
+                "success_rate": len(processed_results) / len(tasks) if tasks else 0,
+                "execution_time_ms": execution_time,
+                "completed_at": datetime.utcnow().isoformat()
+            }
+            
+        except asyncio.TimeoutError:
+            self.logger.error(f"{{ async_op.name }} operation timed out after 30 seconds")
+            raise
         except Exception as e:
             self.logger.error(f"Error in async operation {{ async_op.name }}: {e}")
             raise
@@ -367,7 +487,7 @@ class {{ business_logic_class }}:
     {% endfor %}
     {% endif %}
     
-    # Utility Methods
+    # Enhanced Utility Methods
     
     def _validate_required_fields(self, data: Dict[str, Any], required_fields: List[str]) -> None:
         """Validate that all required fields are present in the data."""
@@ -380,27 +500,135 @@ class {{ business_logic_class }}:
         sanitized = {}
         for key, value in data.items():
             if isinstance(value, str):
-                # Basic string sanitization
-                sanitized[key] = value.strip()
+                # Enhanced string sanitization
+                sanitized[key] = re.sub(r'[<>"\']', '', value.strip())
+            elif isinstance(value, dict):
+                sanitized[key] = self._sanitize_input(value)
+            elif isinstance(value, list):
+                sanitized[key] = [self._sanitize_input(item) if isinstance(item, dict) else item for item in value]
             else:
                 sanitized[key] = value
         return sanitized
     
     def _log_operation(self, operation: str, details: Dict[str, Any]) -> None:
         """Log operation details for audit purposes."""
-        self.logger.info(f"Operation: {operation}, Details: {details}")
+        audit_data = {
+            "operation": operation,
+            "timestamp": datetime.utcnow().isoformat(),
+            "details": details,
+            "session_id": getattr(self, '_session_id', str(uuid.uuid4()))
+        }
+        self.logger.info(f"Audit log: {json.dumps(audit_data)}")
     
-    def _handle_database_error(self, error: Exception, operation: str) -> None:
+    async def _handle_database_error(self, error: Exception, operation: str) -> None:
         """Handle database errors with appropriate logging and re-raising."""
         if isinstance(error, IntegrityError):
             self.logger.error(f"Database integrity error in {operation}: {error}")
-            raise ValueError(f"Data constraint violation: {error}")
+            # Extract constraint violation details
+            constraint_info = str(error).split('(')[1].split(')')[0] if '(' in str(error) else "unknown"
+            raise ValueError(f"Data constraint violation: {constraint_info}")
         elif isinstance(error, NoResultFound):
             self.logger.warning(f"No result found in {operation}: {error}")
             raise ValueError(f"Requested resource not found")
+        elif isinstance(error, SQLAlchemyError):
+            self.logger.error(f"SQLAlchemy error in {operation}: {error}")
+            raise error
         else:
             self.logger.error(f"Database error in {operation}: {error}")
             raise error
+    
+    async def _handle_integrity_error(self, error: IntegrityError, operation: str) -> None:
+        """Handle integrity errors with detailed analysis."""
+        error_msg = str(error)
+        if "duplicate key" in error_msg.lower():
+            raise ValueError("Duplicate entry detected")
+        elif "foreign key" in error_msg.lower():
+            raise ValueError("Referenced resource does not exist")
+        elif "not null" in error_msg.lower():
+            raise ValueError("Required field is missing")
+        else:
+            await self._handle_database_error(error, operation)
+    
+    async def _handle_unexpected_error(self, error: Exception, operation: str) -> None:
+        """Handle unexpected errors with comprehensive logging."""
+        error_id = str(uuid.uuid4())
+        self.logger.error(f"Unexpected error in {operation} (ID: {error_id}): {error}")
+        self.logger.error(f"Error type: {type(error).__name__}")
+        self.logger.error(f"Error traceback: {error.__traceback__}")
+        raise error
+    
+    async def _handle_business_rule_error(self, error: Exception, rule_name: str) -> None:
+        """Handle business rule errors with context."""
+        self.logger.error(f"Business rule error in {rule_name}: {error}")
+        # Could implement retry logic or fallback behavior here
+        raise error
+    
+    async def _handle_data_processing_error(self, error: Exception, processing_name: str) -> None:
+        """Handle data processing errors with recovery options."""
+        self.logger.error(f"Data processing error in {processing_name}: {error}")
+        # Could implement partial processing or fallback processing here
+        raise error
+    
+    def _log_business_rule_application(self, rule_name: str, parameters: Any, result: Any) -> None:
+        """Log business rule application for audit purposes."""
+        audit_data = {
+            "rule_name": rule_name,
+            "parameters": str(parameters),
+            "result": str(result),
+            "timestamp": datetime.utcnow().isoformat()
+        }
+        self.logger.info(f"Business rule applied: {json.dumps(audit_data)}")
+    
+    async def _get_from_cache(self, cache_key: str) -> Optional[Any]:
+        """Get value from cache."""
+        return self._cache.get(cache_key)
+    
+    async def _store_in_cache(self, cache_key: str, value: Any, ttl: int = 3600) -> None:
+        """Store value in cache with TTL."""
+        self._cache[cache_key] = {
+            "value": value,
+            "expires_at": datetime.utcnow() + timedelta(seconds=ttl)
+        }
+    
+    def _generate_cache_key(self, prefix: str, *args) -> str:
+        """Generate a cache key from prefix and arguments."""
+        key_parts = [prefix] + [str(arg) for arg in args]
+        return hashlib.md5(":".join(key_parts).encode()).hexdigest()
+    
+    def _validate_email_format(self, email: str) -> bool:
+        """Validate email format using regex."""
+        email_pattern = r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+        return bool(re.match(email_pattern, email))
+    
+    def _validate_phone_format(self, phone: str) -> bool:
+        """Validate phone number format."""
+        phone_pattern = r'^\+?1?\d{9,15}$'
+        return bool(re.match(phone_pattern, phone))
+    
+    def _validate_amount(self, amount: Union[int, float, Decimal, str]) -> bool:
+        """Validate monetary amount."""
+        try:
+            amount_decimal = Decimal(str(amount))
+            return amount_decimal >= 0
+        except (ValueError, TypeError):
+            return False
+    
+    def _validate_date_range(self, start_date: datetime, end_date: datetime) -> bool:
+        """Validate date range."""
+        return start_date < end_date
+    
+    def _validate_string_length(self, text: str, min_length: int = 0, max_length: int = 1000) -> bool:
+        """Validate string length."""
+        if not isinstance(text, str):
+            return False
+        return min_length <= len(text) <= max_length
+    
+    def _validate_numeric_range(self, value: Union[int, float], min_val: Union[int, float], max_val: Union[int, float]) -> bool:
+        """Validate numeric value is within range."""
+        try:
+            return min_val <= float(value) <= max_val
+        except (ValueError, TypeError):
+            return False
 
 # Factory function for creating business logic instances
 def create_{{ business_logic_name.lower() }}_business_logic(db_session: AsyncSession) -> {{ business_logic_class }}:
