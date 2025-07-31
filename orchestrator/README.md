@@ -4,29 +4,26 @@ An advanced AI agent system designed to autonomously develop web applications. T
 
 ## System Overview
 
-Orchestrator AI is built on several key components:
-
+Orchestrator AI includes:
 - **Agent Framework**: Built on `mcp-agent` for managing AI agents and their workflows
 - **Temporal**: Provides durable execution and workflow management
 - **Docker**: Manages isolated development environments
 - **MCP Servers**: Provides specialized tools and capabilities to agents
 - **Hierarchical Orchestration**: Multi-level task management with specialized sub-orchestrators
 - **Communication System**: Robust inter-agent communication and workflow orchestration
-- **Progress Tracking**: Comprehensive monitoring and alerting system with real-time health checks and intelligent alerting
-- **Error Handling and Recovery**: Comprehensive error handling with cost-aware retry mechanisms, task cancellation, resource scaling, and human operator notification system
-- **Library Evaluation System**: Intelligent "Buy vs. Build" decision making with package analysis and security scanning
+- **Progress Tracking**: Comprehensive monitoring and alerting system with real-time health checks
+- **Error Handling and Recovery**: Comprehensive error handling with cost-aware retry mechanisms
+- **Library Evaluation System**: Intelligent "Buy vs. Build" decision making with package analysis
 - **Template Engine**: Jinja2-based templating system for cost optimization and code pattern reuse
-- **Security System**: Comprehensive security validation, monitoring, and audit capabilities with IP-based access control, rate limiting, automated credential rotation, permission revocation, and security alert systems
+- **Security System**: Comprehensive security validation, monitoring, and audit capabilities
 - **Observability Stack**: Complete monitoring system with Jaeger, Prometheus, and Grafana
-- **Human-in-the-Loop System**: Intelligent human oversight with load balancing, timeout handling, escalation mechanisms, and enhanced notification capabilities for error analysis, stalemate resolution, and critical error review
-- **Project Dashboard**: Comprehensive web-based monitoring interface with real-time metrics, intervention capabilities, and project oversight
+- **Human-in-the-Loop System**: Intelligent human oversight with load balancing and escalation
+- **Project Dashboard**: Comprehensive web-based monitoring interface with real-time metrics
 - **Classifier Agent System**: Dynamic model selection and cost optimization for efficient task execution
-- **Cost Monitoring**: Real-time LLM token usage tracking and budget management with HITL escalation
+- **Cost Monitoring**: Real-time LLM token usage tracking and budget management
 - **Task Complexity Classification**: Orchestration overhead optimization through intelligent task routing
 - **Post-Mortem Analysis**: Strategic adaptation loop for learning from failures and system improvement
 - **Mutation Testing**: Advanced test effectiveness evaluation with automated quality assessment
-- **Enhanced Task Management**: Complexity tracking, cost metrics, confidence scoring, and budget limits
-- **Intelligent Workflow Orchestration**: Temporal-based workflows with fault tolerance and cost optimization
 
 ## Prerequisites
 
@@ -73,7 +70,7 @@ Orchestrator AI is built on several key components:
 
 ### Environment Variables
 
-Create a `.env` file in the project root with the following variables:
+Create a `.env` file in the project root:
 ```env
 # Core Settings
 NODE_ENV=development
@@ -95,99 +92,23 @@ SERVICE_INSTANCE_ID=orchestrator-001
 
 ### MCP Servers
 
-The system uses several MCP servers for enhanced capabilities:
+The system uses several MCP servers for enhanced capabilities. See `mcp_config.json` for detailed configuration:
 
-1. **DockaShell** (Installed)
-   - Provides isolated shell access within Docker containers
-   - Located in `orchestrator/mcp-servers/dockashell`
-
-2. **Zen** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "zen": {
-         "command": "/root/code/IntellectualHealing/zen-mcp-server/zen-mcp-server"
-       }
-     }
-   }
-   ```
-
-3. **GitHub MCP Server** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "github": {
-         "command": "docker-compose",
-         "args": ["up", "-d"],
-         "cwd": "mcp-servers/github-mcp-server"
-       }
-     }
-   }
-   ```
-
-4. **Package Docs MCP Server** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "package-docs": {
-         "command": "npx",
-         "args": ["-y", "mcp-package-docs"]
-       }
-     }
-   }
-   ```
-
-5. **DuckDuckGo MCP Server** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "duckduckgo": {
-         "command": "npx",
-         "args": ["-y", "duckduckgo-mcp-server"]
-       }
-     }
-   }
-   ```
-
-6. **Human-in-the-Loop MCP Server** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "hitl": {
-         "command": "python",
-         "args": ["-m", "src.tools.hitl_tools"],
-         "description": "Human-in-the-Loop MCP server for agent-human interaction"
-       }
-     }
-   }
-   ```
-
-7. **Enhanced HITL Notification MCP Server** (Configured)
-   ```json
-   {
-     "mcpServers": {
-       "hitl_notifications": {
-         "command": "python",
-         "args": ["-m", "src.tools.hitl_notification_tools"],
-         "description": "Enhanced HITL notification server for Phase 7.3 integration"
-       }
-     }
-   }
-   ```
+- **DockaShell**: Isolated shell access within Docker containers
+- **Zen**: Advanced planning and development tools
+- **GitHub**: Repository management and PR integration
+- **Package Docs**: Package documentation and analysis
+- **DuckDuckGo**: Web search capabilities
+- **HITL**: Human-in-the-Loop interaction tools
 
 ### Observability Stack
 
-The system includes a complete observability stack for monitoring and debugging:
-
+The system includes a complete observability stack:
 - **Jaeger**: Distributed tracing visualization (http://localhost:16686)
 - **Prometheus**: Metrics collection and storage (http://localhost:9090)
 - **Grafana**: Metrics visualization and dashboards (http://localhost:3000)
-- **OpenTelemetry Collector**: Data processing and routing
 
-Start the observability stack with:
-```bash
-./scripts/start_observability.sh
-```
+Start with: `./scripts/start_observability.sh`
 
 ## Project Structure
 
@@ -227,22 +148,13 @@ orchestrator/
 3. Run demos:
    ```bash
    python examples/phase_3_1_demo.py
-   python examples/phase_3_2_demo.py
-   python examples/phase_5_2_observability_demo.py
-   python examples/phase_5_3_monitoring_demo.py
-   python examples/phase_6_1_hitl_demo.py
    python examples/phase_6_2_dashboard_demo.py
    python examples/phase_7_1_demo.py
-   python examples/phase_7_2_security_demo.py
-   python examples/phase_7_3_hitl_integration_demo.py
-   python examples/phase_7_4_dashboard_completion_demo.py
-   python examples/phase_7_5_error_handling_completion_demo.py
    ```
 
 4. Run tests:
    ```bash
    pytest tests/ -v
-   pytest tests/test_phase_7_1.py -v  # Phase 7.1 specific tests
    ```
 
 ### Basic Usage
