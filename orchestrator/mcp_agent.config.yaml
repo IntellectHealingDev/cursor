@@ -1,6 +1,14 @@
 $schema: ./mcp-agent/schema/mcp-agent.config.schema.json
 
-execution_engine: asyncio
+execution_engine: temporal
+
+temporal:
+  host: "localhost"
+  port: 7233
+  namespace: "default"
+  task_queue: "orchestrator-task-queue"
+  max_concurrent_activities: 100
+  max_concurrent_workflows: 1000
 
 logger:
   type: file

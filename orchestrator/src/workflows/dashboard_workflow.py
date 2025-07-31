@@ -55,7 +55,7 @@ class DashboardWorkflow:
         
         # Real-time update management
         self.update_task: Optional[asyncio.Task] = None
-        self.websocket_connections: Dict[str, Any] = {}
+        self.websocket_manager = None  # Will be set by DashboardServer
         
         # Intervention management with persistent storage
         self.pending_interventions: Dict[str, Intervention] = {}
@@ -72,7 +72,15 @@ class DashboardWorkflow:
         self.is_running = False
         self.last_metrics_update = datetime.utcnow()
         
+        # Real-time metrics cache
+        self.metrics_cache: Optional[DashboardMetrics] = None
+        self.cache_ttl = 30  # seconds
+        
         logger.info(f"Dashboard Workflow initialized for project {project_id}")
+    
+    def set_websocket_manager(self, websocket_manager):
+        """Set the WebSocket manager for real-time updates"""
+        self.websocket_manager = websocket_manager
     
     async def start(self):
         """Start the dashboard workflow"""
@@ -116,11 +124,6 @@ class DashboardWorkflow:
                 except asyncio.CancelledError:
                     pass
             
-            # Close all WebSocket connections
-            for connection in self.websocket_connections.values():
-                await self._close_websocket_connection(connection)
-            self.websocket_connections.clear()
-            
             # Shutdown dashboard agent
             await self.dashboard_agent.shutdown()
             
@@ -130,12 +133,15 @@ class DashboardWorkflow:
             logger.error(f"Error during Dashboard Workflow shutdown: {e}")
     
     async def _metrics_update_loop(self):
-        """Background loop for updating metrics"""
+        """Background loop for updating metrics with enhanced real-time features"""
         while self.is_running:
             try:
                 # Refresh metrics
                 await self.dashboard_agent.refresh_metrics()
                 self.last_metrics_update = datetime.utcnow()
+                
+                # Update cache
+                self.metrics_cache = self.dashboard_agent.state.metrics
                 
                 # Broadcast updates to connected clients
                 await self._broadcast_metrics_update()
@@ -150,40 +156,51 @@ class DashboardWorkflow:
                 await asyncio.sleep(5)  # Wait before retrying
     
     async def _broadcast_metrics_update(self):
-        """Broadcast metrics update to all connected clients"""
+        """Enhanced broadcast metrics update to all connected clients"""
         try:
-            if not self.websocket_connections:
+            if not self.websocket_manager:
                 return
             
             # Get current metrics
             metrics = self.dashboard_agent.state.metrics
             
-            # Prepare update message
+            # Prepare enhanced update message
             update_message = {
                 "type": "metrics_update",
                 "timestamp": datetime.utcnow().isoformat(),
-                "metrics": metrics.model_dump()
+                "metrics": metrics.model_dump(),
+                "realtime": {
+                    "update_frequency": self.config.refresh_interval,
+                    "last_update": self.last_metrics_update.isoformat(),
+                    "cache_status": "fresh" if self.metrics_cache else "stale"
+                }
             }
             
             # Broadcast to all connections
-            disconnected = []
-            for session_id, connection in self.websocket_connections.items():
-                try:
-                    await connection.send_text(json.dumps(update_message))
-                except Exception as e:
-                    logger.warning(f"Failed to send update to session {session_id}: {e}")
-                    disconnected.append(session_id)
+            await self.websocket_manager.broadcast(update_message)
             
-            # Remove disconnected sessions
-            for session_id in disconnected:
-                await self._remove_session(session_id)
+            # Log broadcast statistics
+            stats = await self.websocket_manager.get_connection_stats()
+            logger.debug(f"Broadcasted metrics update to {stats['total_connections']} connections")
                 
         except Exception as e:
             logger.error(f"Error broadcasting metrics update: {e}")
     
     async def get_metrics(self, session_id: Optional[str] = None) -> DashboardMetrics:
-        """Get current dashboard metrics"""
+        """Get current dashboard metrics with caching"""
         try:
+            # Check cache first
+            if self.metrics_cache:
+                cache_age = (datetime.utcnow() - self.last_metrics_update).total_seconds()
+                if cache_age < self.cache_ttl:
+                    if session_id and session_id in self.sessions:
+                        # Apply session-specific filters to cached metrics
+                        filters = self.sessions[session_id].filters
+                        return await self.dashboard_agent.get_filtered_metrics(filters)
+                    else:
+                        return self.metrics_cache
+            
+            # Cache miss or expired, get fresh metrics
             if session_id and session_id in self.sessions:
                 # Apply session-specific filters
                 filters = self.sessions[session_id].filters
@@ -193,6 +210,39 @@ class DashboardWorkflow:
                 
         except Exception as e:
             logger.error(f"Failed to get metrics: {e}")
+            raise
+    
+    async def get_realtime_metrics(self, session_id: Optional[str] = None) -> Dict[str, Any]:
+        """Get enhanced real-time metrics with additional context"""
+        try:
+            metrics = await self.get_metrics(session_id)
+            metrics_data = metrics.model_dump()
+            
+            # Add real-time specific data
+            realtime_data = {
+                "timestamp": datetime.utcnow().isoformat(),
+                "last_update": self.last_metrics_update.isoformat(),
+                "update_frequency": self.config.refresh_interval,
+                "cache_status": "fresh" if self.metrics_cache else "stale",
+                "websocket_connections": 0,
+                "system_status": "healthy"
+            }
+            
+            # Add WebSocket connection stats if available
+            if self.websocket_manager:
+                stats = await self.websocket_manager.get_connection_stats()
+                realtime_data["websocket_connections"] = stats["total_connections"]
+                realtime_data["connection_details"] = stats["connection_details"]
+            
+            # Add system health information
+            if hasattr(self.dashboard_agent, 'get_system_health'):
+                realtime_data["system_health"] = await self.dashboard_agent.get_system_health()
+            
+            metrics_data["realtime"] = realtime_data
+            return metrics_data
+            
+        except Exception as e:
+            logger.error(f"Failed to get real-time metrics: {e}")
             raise
     
     async def create_session(self, user_id: Optional[str] = None) -> str:
@@ -232,22 +282,10 @@ class DashboardWorkflow:
             if session_id in self.active_sessions:
                 self.active_sessions.remove(session_id)
             
-            if session_id in self.websocket_connections:
-                connection = self.websocket_connections[session_id]
-                await self._close_websocket_connection(connection)
-                del self.websocket_connections[session_id]
-            
             logger.info(f"Removed dashboard session {session_id}")
             
         except Exception as e:
             logger.error(f"Error removing session {session_id}: {e}")
-    
-    async def _close_websocket_connection(self, connection):
-        """Close a WebSocket connection"""
-        try:
-            await connection.close()
-        except Exception as e:
-            logger.warning(f"Error closing WebSocket connection: {e}")
     
     async def update_session_filters(self, session_id: str, filters: DashboardFilter):
         """Update filters for a specific session"""
@@ -635,7 +673,7 @@ class DashboardWorkflow:
             "completed_interventions": len(self.completed_interventions),
             "last_metrics_update": self.last_metrics_update.isoformat(),
             "data_source_status": await self.dashboard_agent.get_data_source_status()
-        } 
+        }
 
     async def export_metrics_csv(self) -> str:
         """Export metrics as CSV"""
@@ -731,3 +769,527 @@ class DashboardWorkflow:
         except Exception as e:
             logger.error(f"Failed to export metrics as CSV: {e}")
             raise 
+
+    async def _save_interventions(self):
+        """Save interventions to persistent storage"""
+        try:
+            # Prepare data for storage
+            storage_data = {
+                "project_id": self.project_id,
+                "last_updated": datetime.utcnow().isoformat(),
+                "pending_interventions": {},
+                "completed_interventions": []
+            }
+            
+            # Convert pending interventions to dict
+            for intervention_id, intervention in self.pending_interventions.items():
+                storage_data["pending_interventions"][intervention_id] = intervention.model_dump()
+            
+            # Convert completed interventions to list
+            for intervention in self.completed_interventions:
+                storage_data["completed_interventions"].append(intervention.model_dump())
+            
+            # Save to file
+            self.intervention_storage_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.intervention_storage_file, 'w') as f:
+                json.dump(storage_data, f, indent=2, default=str)
+            
+            logger.debug(f"Saved {len(self.pending_interventions)} pending and {len(self.completed_interventions)} completed interventions")
+            
+        except Exception as e:
+            logger.error(f"Failed to save interventions: {e}")
+            raise
+    
+    async def _load_interventions(self):
+        """Load interventions from persistent storage"""
+        try:
+            if not self.intervention_storage_file.exists():
+                logger.info(f"No existing intervention storage found at {self.intervention_storage_file}")
+                return
+            
+            # Load from file
+            with open(self.intervention_storage_file, 'r') as f:
+                storage_data = json.load(f)
+            
+            # Validate project ID
+            if storage_data.get("project_id") != self.project_id:
+                logger.warning(f"Project ID mismatch in intervention storage: expected {self.project_id}, got {storage_data.get('project_id')}")
+                return
+            
+            # Load pending interventions
+            self.pending_interventions.clear()
+            for intervention_id, intervention_data in storage_data.get("pending_interventions", {}).items():
+                try:
+                    # Convert datetime strings back to datetime objects
+                    if "requested_at" in intervention_data:
+                        intervention_data["requested_at"] = datetime.fromisoformat(intervention_data["requested_at"])
+                    if "completed_at" in intervention_data and intervention_data["completed_at"]:
+                        intervention_data["completed_at"] = datetime.fromisoformat(intervention_data["completed_at"])
+                    
+                    intervention = Intervention(**intervention_data)
+                    self.pending_interventions[intervention_id] = intervention
+                except Exception as e:
+                    logger.warning(f"Failed to load pending intervention {intervention_id}: {e}")
+            
+            # Load completed interventions
+            self.completed_interventions.clear()
+            for intervention_data in storage_data.get("completed_interventions", []):
+                try:
+                    # Convert datetime strings back to datetime objects
+                    if "requested_at" in intervention_data:
+                        intervention_data["requested_at"] = datetime.fromisoformat(intervention_data["requested_at"])
+                    if "completed_at" in intervention_data and intervention_data["completed_at"]:
+                        intervention_data["completed_at"] = datetime.fromisoformat(intervention_data["completed_at"])
+                    
+                    intervention = Intervention(**intervention_data)
+                    self.completed_interventions.append(intervention)
+                except Exception as e:
+                    logger.warning(f"Failed to load completed intervention: {e}")
+            
+            logger.info(f"Loaded {len(self.pending_interventions)} pending and {len(self.completed_interventions)} completed interventions")
+            
+        except Exception as e:
+            logger.error(f"Failed to load interventions: {e}")
+            # Don't raise here to allow the system to continue with empty intervention lists
+    
+    async def _save_sessions(self):
+        """Save session data to persistent storage"""
+        try:
+            session_storage_file = Path(f"data/sessions_{self.project_id}.json")
+            session_storage_file.parent.mkdir(parents=True, exist_ok=True)
+            
+            # Prepare session data for storage
+            session_data = {
+                "project_id": self.project_id,
+                "last_updated": datetime.utcnow().isoformat(),
+                "sessions": {}
+            }
+            
+            # Convert sessions to dict
+            for session_id, session in self.sessions.items():
+                session_data["sessions"][session_id] = {
+                    "session_id": session.session_id,
+                    "user_id": session.user_id,
+                    "connected_at": session.connected_at.isoformat(),
+                    "last_activity": session.last_activity.isoformat(),
+                    "is_active": session.is_active,
+                    "filters": session.filters.model_dump()
+                }
+            
+            # Save to file
+            with open(session_storage_file, 'w') as f:
+                json.dump(session_data, f, indent=2, default=str)
+            
+            logger.debug(f"Saved {len(self.sessions)} sessions")
+            
+        except Exception as e:
+            logger.error(f"Failed to save sessions: {e}")
+            # Don't raise here to avoid disrupting the main workflow
+    
+    async def _load_sessions(self):
+        """Load session data from persistent storage"""
+        try:
+            session_storage_file = Path(f"data/sessions_{self.project_id}.json")
+            
+            if not session_storage_file.exists():
+                logger.info(f"No existing session storage found at {session_storage_file}")
+                return
+            
+            # Load from file
+            with open(session_storage_file, 'r') as f:
+                session_data = json.load(f)
+            
+            # Validate project ID
+            if session_data.get("project_id") != self.project_id:
+                logger.warning(f"Project ID mismatch in session storage: expected {self.project_id}, got {session_data.get('project_id')}")
+                return
+            
+            # Load sessions
+            self.sessions.clear()
+            for session_id, session_data_dict in session_data.get("sessions", {}).items():
+                try:
+                    # Convert datetime strings back to datetime objects
+                    session_data_dict["connected_at"] = datetime.fromisoformat(session_data_dict["connected_at"])
+                    session_data_dict["last_activity"] = datetime.fromisoformat(session_data_dict["last_activity"])
+                    
+                    # Create session object
+                    session = DashboardSession(
+                        session_id=session_data_dict["session_id"],
+                        user_id=session_data_dict["user_id"],
+                        connected_at=session_data_dict["connected_at"],
+                        last_activity=session_data_dict["last_activity"],
+                        is_active=session_data_dict["is_active"],
+                        filters=DashboardFilter(**session_data_dict["filters"])
+                    )
+                    
+                    self.sessions[session_id] = session
+                    if session.is_active:
+                        self.active_sessions.add(session_id)
+                        
+                except Exception as e:
+                    logger.warning(f"Failed to load session {session_id}: {e}")
+            
+            logger.info(f"Loaded {len(self.sessions)} sessions ({len(self.active_sessions)} active)")
+            
+        except Exception as e:
+            logger.error(f"Failed to load sessions: {e}")
+            # Don't raise here to allow the system to continue with empty session lists
+    
+    async def _cleanup_inactive_sessions(self):
+        """Clean up inactive sessions"""
+        try:
+            current_time = datetime.utcnow()
+            inactive_timeout = timedelta(hours=24)  # 24 hour timeout for inactive sessions
+            
+            sessions_to_remove = []
+            for session_id, session in self.sessions.items():
+                if not session.is_active:
+                    sessions_to_remove.append(session_id)
+                elif current_time - session.last_activity > inactive_timeout:
+                    logger.info(f"Marking session {session_id} as inactive due to timeout")
+                    session.is_active = False
+                    sessions_to_remove.append(session_id)
+            
+            # Remove inactive sessions
+            for session_id in sessions_to_remove:
+                await self._remove_session(session_id)
+            
+            if sessions_to_remove:
+                logger.info(f"Cleaned up {len(sessions_to_remove)} inactive sessions")
+                
+        except Exception as e:
+            logger.error(f"Error during session cleanup: {e}")
+    
+    async def _periodic_session_save(self):
+        """Periodically save session data"""
+        try:
+            current_time = datetime.utcnow()
+            save_interval = timedelta(minutes=5)  # Save every 5 minutes
+            
+            if current_time - self.last_session_save > save_interval:
+                await self._save_sessions()
+                self.last_session_save = current_time
+                logger.debug("Performed periodic session save")
+                
+        except Exception as e:
+            logger.error(f"Error during periodic session save: {e}") 
+                
+        except Exception as e:
+            logger.error(f"Error during periodic session save: {e}") 
+    
+    # Reporting and Analytics Methods
+    
+    async def generate_report(self, report_request: 'ReportRequest', user_id: str = "system") -> str:
+        """Generate a comprehensive report"""
+        try:
+            return await self.reporting_engine.generate_report(report_request, user_id)
+        except Exception as e:
+            logger.error(f"Failed to generate report: {e}")
+            raise
+    
+    async def get_report_status(self, job_id: str) -> Optional['ReportJob']:
+        """Get the status of a report generation job"""
+        try:
+            return await self.reporting_engine.get_job_status(job_id)
+        except Exception as e:
+            logger.error(f"Failed to get report status: {e}")
+            return None
+    
+    async def get_report_result(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Get the result of a completed report"""
+        try:
+            return await self.reporting_engine.get_job_result(job_id)
+        except Exception as e:
+            logger.error(f"Failed to get report result: {e}")
+            return None
+    
+    async def cancel_report(self, job_id: str) -> bool:
+        """Cancel a running report generation job"""
+        try:
+            return await self.reporting_engine.cancel_job(job_id)
+        except Exception as e:
+            logger.error(f"Failed to cancel report: {e}")
+            return False
+    
+    async def get_report_history(self, limit: int = 50) -> List['ReportJob']:
+        """Get recent report generation history"""
+        try:
+            return await self.reporting_engine.get_report_history(limit)
+        except Exception as e:
+            logger.error(f"Failed to get report history: {e}")
+            return []
+    
+    async def export_comprehensive_report(self, format: str = "json", period: str = "daily") -> str:
+        """Export a comprehensive report in the specified format"""
+        try:
+            from ..models.reporting import ReportRequest, ReportType, ReportFormat, ReportPeriod
+            
+            # Create report request
+            request = ReportRequest(
+                report_type=ReportType.COMPREHENSIVE,
+                format=ReportFormat(format),
+                period=ReportPeriod(period),
+                include_recommendations=True,
+                include_forecasts=True
+            )
+            
+            # Generate report
+            job_id = await self.generate_report(request)
+            
+            # Wait for completion (with timeout)
+            import asyncio
+            timeout = 30  # 30 seconds timeout
+            start_time = datetime.utcnow()
+            
+            while (datetime.utcnow() - start_time).total_seconds() < timeout:
+                job = await self.get_report_status(job_id)
+                if job and job.status.value in ["completed", "failed", "cancelled"]:
+                    break
+                await asyncio.sleep(1)
+            
+            # Get result
+            result = await self.get_report_result(job_id)
+            if result:
+                return result["report"]
+            else:
+                raise Exception("Report generation failed or timed out")
+                
+        except Exception as e:
+            logger.error(f"Failed to export comprehensive report: {e}")
+            raise
+    
+    async def get_analytics_summary(self) -> Dict[str, Any]:
+        """Get a summary of analytics data"""
+        try:
+            # Get current metrics
+            metrics = await self.get_metrics()
+            
+            # Calculate analytics
+            analytics = {
+                "project_health": self._calculate_project_health(metrics),
+                "performance_metrics": self._calculate_performance_metrics(metrics),
+                "resource_utilization": self._calculate_resource_utilization(metrics),
+                "task_analytics": self._calculate_task_analytics(metrics),
+                "intervention_analytics": self._calculate_intervention_analytics(),
+                "session_analytics": await self._get_session_statistics(),
+                "trends": self._calculate_trends(metrics),
+                "recommendations": self._generate_recommendations(metrics)
+            }
+            
+            return analytics
+            
+        except Exception as e:
+            logger.error(f"Failed to get analytics summary: {e}")
+            return {}
+    
+    def _calculate_project_health(self, metrics: DashboardMetrics) -> Dict[str, Any]:
+        """Calculate overall project health score"""
+        try:
+            # Calculate health based on multiple factors
+            health_factors = {
+                "task_completion_rate": metrics.project_summary.completed_tasks / max(metrics.project_summary.total_tasks, 1),
+                "progress_rate": metrics.project_summary.overall_progress / 100.0,
+                "alert_health": 1.0 - (metrics.alert_summary.critical_alerts / max(metrics.alert_summary.total_alerts, 1)),
+                "intervention_health": 1.0 - (len(self.pending_interventions) / max(len(self.completed_interventions) + len(self.pending_interventions), 1))
+            }
+            
+            # Calculate weighted average
+            weights = {
+                "task_completion_rate": 0.4,
+                "progress_rate": 0.3,
+                "alert_health": 0.2,
+                "intervention_health": 0.1
+            }
+            
+            overall_health = sum(health_factors[factor] * weights[factor] for factor in health_factors)
+            
+            # Determine health status
+            if overall_health >= 0.8:
+                status = "excellent"
+            elif overall_health >= 0.6:
+                status = "good"
+            elif overall_health >= 0.4:
+                status = "fair"
+            else:
+                status = "poor"
+            
+            return {
+                "overall_score": overall_health,
+                "status": status,
+                "factors": health_factors,
+                "last_updated": datetime.utcnow().isoformat()
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating project health: {e}")
+            return {"overall_score": 0.0, "status": "unknown", "factors": {}, "last_updated": datetime.utcnow().isoformat()}
+    
+    def _calculate_performance_metrics(self, metrics: DashboardMetrics) -> Dict[str, Any]:
+        """Calculate performance metrics"""
+        try:
+            if not metrics.performance_summaries:
+                return {"average_response_time": 0, "overall_throughput": 0, "error_rate": 0}
+            
+            total_response_time = 0
+            total_throughput = 0
+            total_error_rate = 0
+            valid_components = 0
+            
+            for perf in metrics.performance_summaries:
+                if perf.response_time_avg is not None:
+                    total_response_time += perf.response_time_avg
+                    valid_components += 1
+                if perf.throughput is not None:
+                    total_throughput += perf.throughput
+                if perf.error_rate is not None:
+                    total_error_rate += perf.error_rate
+            
+            return {
+                "average_response_time": total_response_time / max(valid_components, 1),
+                "overall_throughput": total_throughput,
+                "error_rate": total_error_rate / max(len(metrics.performance_summaries), 1),
+                "component_count": len(metrics.performance_summaries)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating performance metrics: {e}")
+            return {"average_response_time": 0, "overall_throughput": 0, "error_rate": 0}
+    
+    def _calculate_resource_utilization(self, metrics: DashboardMetrics) -> Dict[str, Any]:
+        """Calculate resource utilization metrics"""
+        try:
+            if not metrics.resource_summaries:
+                return {"average_utilization": 0, "critical_resources": 0, "healthy_resources": 0}
+            
+            total_utilization = 0
+            critical_resources = 0
+            healthy_resources = 0
+            
+            for resource in metrics.resource_summaries:
+                total_utilization += resource.usage_percentage
+                if resource.usage_percentage >= 90:
+                    critical_resources += 1
+                elif resource.usage_percentage < 75:
+                    healthy_resources += 1
+            
+            return {
+                "average_utilization": total_utilization / len(metrics.resource_summaries),
+                "critical_resources": critical_resources,
+                "healthy_resources": healthy_resources,
+                "total_resources": len(metrics.resource_summaries)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating resource utilization: {e}")
+            return {"average_utilization": 0, "critical_resources": 0, "healthy_resources": 0}
+    
+    def _calculate_task_analytics(self, metrics: DashboardMetrics) -> Dict[str, Any]:
+        """Calculate task analytics"""
+        try:
+            tasks = metrics.task_summaries
+            if not tasks:
+                return {"success_rate": 0, "average_progress": 0, "agent_distribution": {}}
+            
+            # Calculate success rate
+            completed_tasks = len([t for t in tasks if t.status.value == "completed"])
+            success_rate = completed_tasks / len(tasks)
+            
+            # Calculate average progress
+            total_progress = sum(t.progress for t in tasks)
+            average_progress = total_progress / len(tasks)
+            
+            # Calculate agent distribution
+            agent_distribution = {}
+            for task in tasks:
+                agent = task.assigned_agent or "unassigned"
+                agent_distribution[agent] = agent_distribution.get(agent, 0) + 1
+            
+            return {
+                "success_rate": success_rate,
+                "average_progress": average_progress,
+                "agent_distribution": agent_distribution,
+                "total_tasks": len(tasks),
+                "completed_tasks": completed_tasks
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating task analytics: {e}")
+            return {"success_rate": 0, "average_progress": 0, "agent_distribution": {}}
+    
+    def _calculate_intervention_analytics(self) -> Dict[str, Any]:
+        """Calculate intervention analytics"""
+        try:
+            total_interventions = len(self.completed_interventions) + len(self.pending_interventions)
+            if total_interventions == 0:
+                return {"success_rate": 0, "average_resolution_time": 0, "type_distribution": {}}
+            
+            # Calculate success rate
+            successful_interventions = len([i for i in self.completed_interventions if i.status.value == "completed"])
+            success_rate = successful_interventions / len(self.completed_interventions) if self.completed_interventions else 0
+            
+            # Calculate type distribution
+            type_distribution = {}
+            for intervention in self.completed_interventions + list(self.pending_interventions.values()):
+                intervention_type = intervention.type
+                type_distribution[intervention_type] = type_distribution.get(intervention_type, 0) + 1
+            
+            return {
+                "success_rate": success_rate,
+                "type_distribution": type_distribution,
+                "total_interventions": total_interventions,
+                "pending_interventions": len(self.pending_interventions),
+                "completed_interventions": len(self.completed_interventions)
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating intervention analytics: {e}")
+            return {"success_rate": 0, "average_resolution_time": 0, "type_distribution": {}}
+    
+    def _calculate_trends(self, metrics: DashboardMetrics) -> Dict[str, Any]:
+        """Calculate trends (placeholder for future implementation)"""
+        try:
+            # This would analyze historical data to identify trends
+            # For now, return basic trend indicators
+            return {
+                "progress_trend": "stable",
+                "performance_trend": "stable",
+                "resource_trend": "stable",
+                "alert_trend": "stable"
+            }
+            
+        except Exception as e:
+            logger.error(f"Error calculating trends: {e}")
+            return {"progress_trend": "unknown", "performance_trend": "unknown", "resource_trend": "unknown", "alert_trend": "unknown"}
+    
+    def _generate_recommendations(self, metrics: DashboardMetrics) -> List[str]:
+        """Generate recommendations based on current metrics"""
+        try:
+            recommendations = []
+            
+            # Task-related recommendations
+            if metrics.project_summary.failed_tasks > metrics.project_summary.total_tasks * 0.1:
+                recommendations.append("High task failure rate detected - review task complexity and agent assignments")
+            
+            if metrics.project_summary.blocked_tasks > metrics.project_summary.total_tasks * 0.2:
+                recommendations.append("High number of blocked tasks - review dependencies and resource allocation")
+            
+            # Performance recommendations
+            if metrics.alert_summary.critical_alerts > 0:
+                recommendations.append("Critical alerts detected - implement immediate fixes and monitoring")
+            
+            # Resource recommendations
+            for resource in metrics.resource_summaries:
+                if resource.usage_percentage >= 90:
+                    recommendations.append(f"Critical resource usage in {resource.resource_type} - immediate scaling required")
+                elif resource.usage_percentage >= 75:
+                    recommendations.append(f"High resource usage in {resource.resource_type} - monitor closely")
+            
+            # Intervention recommendations
+            if len(self.pending_interventions) > 5:
+                recommendations.append("High number of pending interventions - review automation opportunities")
+            
+            return recommendations[:5]  # Limit to top 5 recommendations
+            
+        except Exception as e:
+            logger.error(f"Error generating recommendations: {e}")
+            return [] 

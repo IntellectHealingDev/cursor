@@ -52,6 +52,40 @@
             transform: translateY(-2px);
             box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
         }
+        
+        .realtime-indicator {
+            animation: pulse 2s infinite;
+        }
+        
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        
+        .websocket-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.25rem 0.5rem;
+            border-radius: 0.375rem;
+            font-size: 0.875rem;
+            font-weight: 500;
+        }
+        
+        .websocket-connected {
+            background-color: #DEF7EC;
+            color: #03543F;
+        }
+        
+        .websocket-disconnected {
+            background-color: #FDE8E8;
+            color: #9B1C1C;
+        }
+        
+        .websocket-connecting {
+            background-color: #FEF3C7;
+            color: #92400E;
+        }
     </style>
 </head>
 <body class="bg-gray-50">
@@ -65,13 +99,26 @@
                 </div>
                 <div class="flex items-center space-x-4">
                     <span class="text-sm text-gray-500">Project: {{ project_id }}</span>
-                    <div class="flex items-center space-x-2">
-                        <div id="connection-status" class="w-3 h-3 rounded-full bg-red-500"></div>
-                        <span id="connection-text" class="text-sm text-gray-500">Disconnected</span>
+                    
+                    <!-- Enhanced WebSocket Status -->
+                    <div id="websocket-status" class="websocket-status websocket-disconnected">
+                        <div id="connection-indicator" class="w-2 h-2 rounded-full bg-red-500"></div>
+                        <span id="connection-text">Disconnected</span>
+                        <span id="connection-count" class="text-xs opacity-75"></span>
                     </div>
-                    <button id="refresh-btn" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors">
-                        <i class="fas fa-sync-alt mr-2"></i>Refresh
-                    </button>
+                    
+                    <!-- Real-time Controls -->
+                    <div class="flex items-center space-x-2">
+                        <button id="realtime-toggle" class="bg-green-600 text-white px-3 py-1 rounded-md text-sm hover:bg-green-700 transition-colors">
+                            <i class="fas fa-broadcast-tower mr-1"></i>Real-time
+                        </button>
+                        <button id="refresh-btn" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors">
+                            <i class="fas fa-sync-alt mr-2"></i>Refresh
+                        </button>
+                        <button id="dashboard-controls-btn" class="bg-purple-600 text-white px-3 py-2 rounded-md hover:bg-purple-700 transition-colors">
+                            <i class="fas fa-cog mr-1"></i>Controls
+                        </button>
+                    </div>
                 </div>
             </div>
         </div>
@@ -79,6 +126,34 @@
 
     <!-- Main Content -->
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <!-- Real-time Status Bar -->
+        <div id="realtime-status-bar" class="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6 hidden">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center space-x-4">
+                    <div class="flex items-center space-x-2">
+                        <div class="realtime-indicator w-3 h-3 bg-green-500 rounded-full"></div>
+                        <span class="text-sm font-medium text-blue-900">Real-time Updates Active</span>
+                    </div>
+                    <div class="text-sm text-blue-700">
+                        <span>Last Update: </span>
+                        <span id="last-update-time">--</span>
+                    </div>
+                    <div class="text-sm text-blue-700">
+                        <span>Update Frequency: </span>
+                        <span id="update-frequency">{{ config.refresh_interval }}s</span>
+                    </div>
+                </div>
+                <div class="flex items-center space-x-2">
+                    <button id="request-realtime-metrics" class="text-blue-600 hover:text-blue-800 text-sm">
+                        <i class="fas fa-download mr-1"></i>Request Update
+                    </button>
+                    <button id="clear-cache" class="text-blue-600 hover:text-blue-800 text-sm">
+                        <i class="fas fa-broom mr-1"></i>Clear Cache
+                    </button>
+                </div>
+            </div>
+        </div>
+
         <!-- Project Overview -->
         <div class="grid grid-cols-1 lg:grid-cols-4 gap-6 mb-8">
             <div class="metric-card p-6 rounded-lg">
@@ -104,43 +179,32 @@
             <div class="metric-card p-6 rounded-lg">
                 <div class="flex items-center">
                     <div class="flex-1">
-                        <p class="text-blue-100">Progress</p>
-                        <p id="overall-progress" class="text-3xl font-bold">0%</p>
+                        <p class="text-blue-100">In Progress</p>
+                        <p id="in-progress-tasks" class="text-3xl font-bold">0</p>
                     </div>
-                    <i class="fas fa-chart-line text-4xl text-blue-200"></i>
+                    <i class="fas fa-spinner text-4xl text-blue-200"></i>
                 </div>
             </div>
             
             <div class="metric-card p-6 rounded-lg">
                 <div class="flex items-center">
                     <div class="flex-1">
-                        <p class="text-blue-100">Status</p>
-                        <p id="project-status" class="text-3xl font-bold">Active</p>
+                        <p class="text-blue-100">Progress</p>
+                        <p id="overall-progress" class="text-3xl font-bold">0%</p>
                     </div>
-                    <i class="fas fa-info-circle text-4xl text-blue-200"></i>
+                    <i class="fas fa-chart-line text-4xl text-blue-200"></i>
                 </div>
             </div>
         </div>
 
-        <!-- Progress Bar -->
-        <div class="card p-6 mb-8">
-            <div class="flex items-center justify-between mb-4">
-                <h2 class="text-lg font-semibold text-gray-900">Project Progress</h2>
-                <span id="progress-text" class="text-sm text-gray-500">0% Complete</span>
-            </div>
-            <div class="w-full bg-gray-200 rounded-full h-4">
-                <div id="progress-bar" class="progress-bar h-4 rounded-full" style="width: 0%"></div>
-            </div>
-        </div>
-
-        <!-- Main Grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <!-- Dashboard Content -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <!-- Tasks Section -->
             <div class="lg:col-span-2">
                 <div class="card p-6">
-                    <div class="flex items-center justify-between mb-6">
-                        <h2 class="text-lg font-semibold text-gray-900">Recent Tasks</h2>
-                        <div class="flex space-x-2">
+                    <div class="flex items-center justify-between mb-4">
+                        <h2 class="text-xl font-semibold text-gray-900">Tasks</h2>
+                        <div class="flex items-center space-x-2">
                             <select id="status-filter" class="border border-gray-300 rounded-md px-3 py-1 text-sm">
                                 <option value="">All Status</option>
                                 <option value="pending">Pending</option>
@@ -148,11 +212,11 @@
                                 <option value="completed">Completed</option>
                                 <option value="failed">Failed</option>
                             </select>
-                            <input type="text" id="search-tasks" placeholder="Search tasks..." 
-                                   class="border border-gray-300 rounded-md px-3 py-1 text-sm">
+                            <input type="text" id="search-tasks" placeholder="Search tasks..." class="border border-gray-300 rounded-md px-3 py-1 text-sm">
                         </div>
                     </div>
-                    <div id="tasks-list" class="space-y-4">
+                    
+                    <div id="tasks-list" class="space-y-3">
                         <!-- Tasks will be populated here -->
                     </div>
                 </div>
@@ -163,9 +227,10 @@
                 <!-- Alerts -->
                 <div class="card p-6">
                     <div class="flex items-center justify-between mb-4">
-                        <h3 class="text-lg font-semibold text-gray-900">Alerts</h3>
+                        <h2 class="text-xl font-semibold text-gray-900">Alerts</h2>
                         <span id="alert-count" class="bg-red-100 text-red-800 text-xs font-medium px-2.5 py-0.5 rounded">0</span>
                     </div>
+                    
                     <div id="alerts-list" class="space-y-3">
                         <!-- Alerts will be populated here -->
                     </div>
@@ -174,11 +239,12 @@
                 <!-- Interventions -->
                 <div class="card p-6">
                     <div class="flex items-center justify-between mb-4">
-                        <h3 class="text-lg font-semibold text-gray-900">Interventions</h3>
-                        <button id="create-intervention-btn" class="intervention-btn text-white px-4 py-2 rounded-md text-sm">
-                            <i class="fas fa-plus mr-2"></i>New
+                        <h2 class="text-xl font-semibold text-gray-900">Interventions</h2>
+                        <button id="create-intervention-btn" class="intervention-btn text-white px-3 py-1 rounded-md text-sm">
+                            <i class="fas fa-plus mr-1"></i>New
                         </button>
                     </div>
+                    
                     <div id="interventions-list" class="space-y-3">
                         <!-- Interventions will be populated here -->
                     </div>
@@ -187,18 +253,20 @@
         </div>
 
         <!-- Performance and Resources -->
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mt-8">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-6">
             <!-- Performance -->
             <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">System Performance</h3>
-                <canvas id="performance-chart" width="400" height="200"></canvas>
+                <h2 class="text-xl font-semibold text-gray-900 mb-4">Performance</h2>
+                <div id="performance-list" class="space-y-3">
+                    <!-- Performance metrics will be populated here -->
+                </div>
             </div>
 
             <!-- Resources -->
             <div class="card p-6">
-                <h3 class="text-lg font-semibold text-gray-900 mb-4">Resource Usage</h3>
-                <div id="resources-list" class="space-y-4">
-                    <!-- Resources will be populated here -->
+                <h2 class="text-xl font-semibold text-gray-900 mb-4">Resources</h2>
+                <div id="resources-list" class="space-y-3">
+                    <!-- Resource usage will be populated here -->
                 </div>
             </div>
         </div>
@@ -206,14 +274,15 @@
 
     <!-- Intervention Modal -->
     <div id="intervention-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden z-50">
-        <div class="flex items-center justify-center min-h-screen">
-            <div class="bg-white rounded-lg p-6 w-full max-w-md">
+        <div class="flex items-center justify-center min-h-screen p-4">
+            <div class="bg-white rounded-lg max-w-md w-full p-6">
                 <div class="flex items-center justify-between mb-4">
-                    <h3 class="text-lg font-semibold">Create Intervention</h3>
+                    <h3 class="text-lg font-semibold text-gray-900">Create Intervention</h3>
                     <button id="close-modal" class="text-gray-400 hover:text-gray-600">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
+                
                 <form id="intervention-form">
                     <div class="space-y-4">
                         <div>
@@ -222,35 +291,34 @@
                                 <option value="task_priority_change">Task Priority Change</option>
                                 <option value="scope_adjustment">Scope Adjustment</option>
                                 <option value="agent_reassignment">Agent Reassignment</option>
-                                <option value="workflow_pause">Pause Workflow</option>
-                                <option value="workflow_resume">Resume Workflow</option>
-                                <option value="workflow_cancel">Cancel Workflow</option>
+                                <option value="workflow_pause">Workflow Pause</option>
+                                <option value="workflow_resume">Workflow Resume</option>
+                                <option value="workflow_cancel">Workflow Cancel</option>
                                 <option value="system_configuration">System Configuration</option>
                             </select>
                         </div>
+                        
                         <div>
                             <label class="block text-sm font-medium text-gray-700">Title</label>
-                            <input type="text" id="intervention-title" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
+                            <input type="text" id="intervention-title" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2" required>
                         </div>
+                        
                         <div>
                             <label class="block text-sm font-medium text-gray-700">Description</label>
-                            <textarea id="intervention-description" rows="3" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2"></textarea>
+                            <textarea id="intervention-description" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2" rows="3" required></textarea>
                         </div>
+                        
                         <div>
-                            <label class="block text-sm font-medium text-gray-700">Priority</label>
-                            <select id="intervention-priority" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
-                                <option value="low">Low</option>
-                                <option value="medium" selected>Medium</option>
-                                <option value="high">High</option>
-                                <option value="critical">Critical</option>
-                            </select>
+                            <label class="block text-sm font-medium text-gray-700">Target Component</label>
+                            <input type="text" id="intervention-target" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2" required>
                         </div>
                     </div>
+                    
                     <div class="flex justify-end space-x-3 mt-6">
                         <button type="button" id="cancel-intervention" class="bg-gray-300 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-400">
                             Cancel
                         </button>
-                        <button type="submit" class="intervention-btn text-white px-4 py-2 rounded-md">
+                        <button type="submit" class="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700">
                             Create
                         </button>
                     </div>
@@ -259,14 +327,73 @@
         </div>
     </div>
 
+    <!-- Dashboard Controls Modal -->
+    <div id="dashboard-controls-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden z-50">
+        <div class="flex items-center justify-center min-h-screen p-4">
+            <div class="bg-white rounded-lg max-w-lg w-full p-6">
+                <div class="flex items-center justify-between mb-4">
+                    <h3 class="text-lg font-semibold text-gray-900">Dashboard Controls</h3>
+                    <button id="close-controls-modal" class="text-gray-400 hover:text-gray-600">
+                        <i class="fas fa-times"></i>
+                    </button>
+                </div>
+                
+                <div class="space-y-4">
+                    <div>
+                        <h4 class="text-sm font-medium text-gray-700 mb-2">Real-time Configuration</h4>
+                        <div class="space-y-2">
+                            <label class="flex items-center">
+                                <input type="checkbox" id="enable-realtime" class="mr-2" checked>
+                                <span class="text-sm">Enable Real-time Updates</span>
+                            </label>
+                            <div>
+                                <label class="block text-sm text-gray-600">Update Frequency (seconds)</label>
+                                <input type="number" id="update-frequency-input" value="{{ config.refresh_interval }}" min="5" max="300" class="mt-1 block w-full border border-gray-300 rounded-md px-3 py-2">
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div>
+                        <h4 class="text-sm font-medium text-gray-700 mb-2">System Actions</h4>
+                        <div class="space-y-2">
+                            <button id="refresh-metrics-btn" class="w-full bg-blue-600 text-white px-3 py-2 rounded-md hover:bg-blue-700 text-sm">
+                                <i class="fas fa-sync-alt mr-2"></i>Force Refresh Metrics
+                            </button>
+                            <button id="clear-cache-btn" class="w-full bg-yellow-600 text-white px-3 py-2 rounded-md hover:bg-yellow-700 text-sm">
+                                <i class="fas fa-broom mr-2"></i>Clear Cache
+                            </button>
+                            <button id="export-data-btn" class="w-full bg-green-600 text-white px-3 py-2 rounded-md hover:bg-green-700 text-sm">
+                                <i class="fas fa-download mr-2"></i>Export Data
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div>
+                        <h4 class="text-sm font-medium text-gray-700 mb-2">WebSocket Status</h4>
+                        <div id="websocket-details" class="text-sm text-gray-600">
+                            <!-- WebSocket details will be populated here -->
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="flex justify-end mt-6">
+                    <button id="close-controls" class="bg-gray-300 text-gray-700 px-4 py-2 rounded-md hover:bg-gray-400">
+                        Close
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script>
-        // Dashboard JavaScript
         class Dashboard {
             constructor() {
                 this.sessionId = null;
                 this.websocket = null;
-                this.metrics = null;
-                this.charts = {};
+                this.isRealtimeEnabled = true;
+                this.lastMetricsUpdate = null;
+                this.updateFrequency = {{ config.refresh_interval | default(30) }};
+                this.connectionStats = {};
                 
                 this.initialize();
             }
@@ -285,8 +412,13 @@
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' }
                     });
-                    const data = await response.json();
-                    this.sessionId = data.session_id;
+                    
+                    if (response.ok) {
+                        const data = await response.json();
+                        this.sessionId = data.session_id;
+                    } else {
+                        throw new Error('Failed to create session');
+                    }
                 } catch (error) {
                     console.error('Failed to create session:', error);
                 }
@@ -298,7 +430,7 @@
                 this.websocket = new WebSocket(`ws://${window.location.host}/ws/${this.sessionId}`);
                 
                 this.websocket.onopen = () => {
-                    this.updateConnectionStatus(true);
+                    this.updateConnectionStatus('connected');
                 };
                 
                 this.websocket.onmessage = (event) => {
@@ -307,29 +439,47 @@
                 };
                 
                 this.websocket.onclose = () => {
-                    this.updateConnectionStatus(false);
+                    this.updateConnectionStatus('disconnected');
                     // Reconnect after 5 seconds
                     setTimeout(() => this.setupWebSocket(), 5000);
                 };
                 
                 this.websocket.onerror = (error) => {
                     console.error('WebSocket error:', error);
-                    this.updateConnectionStatus(false);
+                    this.updateConnectionStatus('error');
                 };
             }
             
-            updateConnectionStatus(connected) {
-                const statusElement = document.getElementById('connection-status');
-                const textElement = document.getElementById('connection-text');
+            updateConnectionStatus(status) {
+                const statusElement = document.getElementById('websocket-status');
+                const indicator = document.getElementById('connection-indicator');
+                const text = document.getElementById('connection-text');
+                const count = document.getElementById('connection-count');
                 
-                if (connected) {
-                    statusElement.className = 'w-3 h-3 rounded-full bg-green-500';
-                    textElement.textContent = 'Connected';
-                    textElement.className = 'text-sm text-green-600';
-                } else {
-                    statusElement.className = 'w-3 h-3 rounded-full bg-red-500';
-                    textElement.textContent = 'Disconnected';
-                    textElement.className = 'text-sm text-red-600';
+                statusElement.className = 'websocket-status';
+                
+                switch (status) {
+                    case 'connected':
+                        statusElement.classList.add('websocket-connected');
+                        indicator.className = 'w-2 h-2 rounded-full bg-green-500';
+                        text.textContent = 'Connected';
+                        break;
+                    case 'connecting':
+                        statusElement.classList.add('websocket-connecting');
+                        indicator.className = 'w-2 h-2 rounded-full bg-yellow-500';
+                        text.textContent = 'Connecting';
+                        break;
+                    case 'disconnected':
+                    case 'error':
+                        statusElement.classList.add('websocket-disconnected');
+                        indicator.className = 'w-2 h-2 rounded-full bg-red-500';
+                        text.textContent = 'Disconnected';
+                        break;
+                }
+                
+                // Update connection count if available
+                if (this.connectionStats.total_connections !== undefined) {
+                    count.textContent = `${this.connectionStats.total_connections} active`;
                 }
             }
             
@@ -337,7 +487,13 @@
                 switch (message.type) {
                     case 'initial_metrics':
                     case 'metrics_update':
+                    case 'realtime_metrics':
                         this.updateMetrics(message.metrics);
+                        this.updateRealtimeStatus(message.realtime);
+                        break;
+                    case 'connection_established':
+                        this.updateConnectionStatus('connected');
+                        this.updateRealtimeConfig(message.config);
                         break;
                     case 'intervention_created':
                         this.showNotification('Intervention created successfully', 'success');
@@ -347,9 +503,42 @@
                         this.showNotification('Intervention executed', 'success');
                         this.loadInterventions();
                         break;
+                    case 'control_response':
+                        this.handleControlResponse(message);
+                        break;
                     case 'error':
                         this.showNotification(message.message, 'error');
                         break;
+                }
+            }
+            
+            updateRealtimeStatus(realtimeData) {
+                if (realtimeData) {
+                    this.lastMetricsUpdate = realtimeData.timestamp;
+                    document.getElementById('last-update-time').textContent = new Date(realtimeData.timestamp).toLocaleTimeString();
+                    document.getElementById('update-frequency').textContent = `${realtimeData.update_frequency}s`;
+                    
+                    // Show real-time status bar
+                    document.getElementById('realtime-status-bar').classList.remove('hidden');
+                }
+            }
+            
+            updateRealtimeConfig(config) {
+                if (config) {
+                    this.updateFrequency = config.refresh_interval;
+                    this.isRealtimeEnabled = config.enable_real_time_updates;
+                    
+                    // Update UI elements
+                    document.getElementById('update-frequency-input').value = this.updateFrequency;
+                    document.getElementById('enable-realtime').checked = this.isRealtimeEnabled;
+                }
+            }
+            
+            handleControlResponse(message) {
+                if (message.success) {
+                    this.showNotification(`${message.control_type} completed successfully`, 'success');
+                } else {
+                    this.showNotification(`${message.control_type} failed`, 'error');
                 }
             }
             
@@ -357,6 +546,26 @@
                 // Refresh button
                 document.getElementById('refresh-btn').addEventListener('click', () => {
                     this.loadInitialData();
+                });
+                
+                // Real-time toggle
+                document.getElementById('realtime-toggle').addEventListener('click', () => {
+                    this.toggleRealtime();
+                });
+                
+                // Dashboard controls
+                document.getElementById('dashboard-controls-btn').addEventListener('click', () => {
+                    this.showDashboardControls();
+                });
+                
+                // Request real-time metrics
+                document.getElementById('request-realtime-metrics').addEventListener('click', () => {
+                    this.requestRealtimeMetrics();
+                });
+                
+                // Clear cache
+                document.getElementById('clear-cache').addEventListener('click', () => {
+                    this.clearCache();
                 });
                 
                 // Filters
@@ -385,47 +594,146 @@
                     e.preventDefault();
                     this.createIntervention();
                 });
+                
+                // Dashboard controls modal
+                document.getElementById('close-controls-modal').addEventListener('click', () => {
+                    this.hideDashboardControls();
+                });
+                
+                document.getElementById('close-controls').addEventListener('click', () => {
+                    this.hideDashboardControls();
+                });
+                
+                // Control buttons
+                document.getElementById('refresh-metrics-btn').addEventListener('click', () => {
+                    this.sendDashboardControl('refresh_metrics', {});
+                });
+                
+                document.getElementById('clear-cache-btn').addEventListener('click', () => {
+                    this.sendDashboardControl('clear_cache', {});
+                });
+                
+                document.getElementById('export-data-btn').addEventListener('click', () => {
+                    this.sendDashboardControl('export_data', { format: 'json' });
+                });
+                
+                // Configuration changes
+                document.getElementById('enable-realtime').addEventListener('change', (e) => {
+                    this.updateRealtimeConfig({ enable_real_time_updates: e.target.checked });
+                });
+                
+                document.getElementById('update-frequency-input').addEventListener('change', (e) => {
+                    this.updateFrequency = parseInt(e.target.value);
+                    this.sendDashboardControl('update_config', {
+                        config_updates: { refresh_interval: this.updateFrequency }
+                    });
+                });
+            }
+            
+            toggleRealtime() {
+                this.isRealtimeEnabled = !this.isRealtimeEnabled;
+                const button = document.getElementById('realtime-toggle');
+                
+                if (this.isRealtimeEnabled) {
+                    button.className = 'bg-green-600 text-white px-3 py-1 rounded-md text-sm hover:bg-green-700 transition-colors';
+                    button.innerHTML = '<i class="fas fa-broadcast-tower mr-1"></i>Real-time';
+                    document.getElementById('realtime-status-bar').classList.remove('hidden');
+                } else {
+                    button.className = 'bg-gray-600 text-white px-3 py-1 rounded-md text-sm hover:bg-gray-700 transition-colors';
+                    button.innerHTML = '<i class="fas fa-pause mr-1"></i>Paused';
+                    document.getElementById('realtime-status-bar').classList.add('hidden');
+                }
+            }
+            
+            showDashboardControls() {
+                this.loadWebSocketStats();
+                document.getElementById('dashboard-controls-modal').classList.remove('hidden');
+            }
+            
+            hideDashboardControls() {
+                document.getElementById('dashboard-controls-modal').classList.add('hidden');
+            }
+            
+            async loadWebSocketStats() {
+                try {
+                    const response = await fetch('/api/websocket/stats');
+                    if (response.ok) {
+                        const stats = await response.json();
+                        this.connectionStats = stats;
+                        this.updateConnectionStatus('connected');
+                        
+                        // Update WebSocket details
+                        const details = document.getElementById('websocket-details');
+                        details.innerHTML = `
+                            <div>Total Connections: ${stats.total_connections}</div>
+                            <div>Max Connections: ${stats.max_connections}</div>
+                            <div>Connection Details: ${Object.keys(stats.connection_details).length} active</div>
+                        `;
+                    }
+                } catch (error) {
+                    console.error('Failed to load WebSocket stats:', error);
+                }
+            }
+            
+            requestRealtimeMetrics() {
+                if (this.websocket && this.websocket.readyState === WebSocket.OPEN) {
+                    this.websocket.send(JSON.stringify({ type: 'request_realtime_metrics' }));
+                }
+            }
+            
+            clearCache() {
+                this.sendDashboardControl('clear_cache', {});
+            }
+            
+            sendDashboardControl(controlType, controlData) {
+                if (this.websocket && this.websocket.readyState === WebSocket.OPEN) {
+                    this.websocket.send(JSON.stringify({
+                        type: 'dashboard_control',
+                        control_type: controlType,
+                        control_data: controlData
+                    }));
+                }
             }
             
             async loadInitialData() {
+                await Promise.all([
+                    this.loadMetrics(),
+                    this.loadInterventions(),
+                    this.loadWebSocketStats()
+                ]);
+            }
+            
+            async loadMetrics() {
                 try {
-                    const response = await fetch('/api/metrics');
-                    const metrics = await response.json();
-                    this.updateMetrics(metrics);
-                    
-                    this.loadInterventions();
+                    const response = await fetch('/api/metrics/realtime');
+                    if (response.ok) {
+                        const data = await response.json();
+                        this.updateMetrics(data);
+                        this.updateRealtimeStatus(data.realtime);
+                    }
                 } catch (error) {
-                    console.error('Failed to load initial data:', error);
+                    console.error('Failed to load metrics:', error);
                 }
             }
             
             updateMetrics(metrics) {
-                this.metrics = metrics;
+                // Update project summary
+                document.getElementById('total-tasks').textContent = metrics.project_summary.total_tasks;
+                document.getElementById('completed-tasks').textContent = metrics.project_summary.completed_tasks;
+                document.getElementById('in-progress-tasks').textContent = metrics.project_summary.in_progress_tasks;
+                document.getElementById('overall-progress').textContent = `${metrics.project_summary.overall_progress}%`;
                 
-                // Update project overview
-                const project = metrics.project_summary;
-                document.getElementById('total-tasks').textContent = project.total_tasks;
-                document.getElementById('completed-tasks').textContent = project.completed_tasks;
-                document.getElementById('overall-progress').textContent = `${project.overall_progress.toFixed(1)}%`;
-                document.getElementById('project-status').textContent = project.status;
-                
-                // Update progress bar
-                const progressBar = document.getElementById('progress-bar');
-                const progressText = document.getElementById('progress-text');
-                progressBar.style.width = `${project.overall_progress}%`;
-                progressText.textContent = `${project.overall_progress.toFixed(1)}% Complete`;
-                
-                // Update tasks
+                // Update tasks list
                 this.updateTasksList(metrics.task_summaries);
                 
                 // Update alerts
                 this.updateAlertsList(metrics.alert_summary);
                 
+                // Update performance
+                this.updatePerformanceList(metrics.performance_summaries);
+                
                 // Update resources
                 this.updateResourcesList(metrics.resource_summaries);
-                
-                // Update performance chart
-                this.updatePerformanceChart(metrics.performance_summaries);
             }
             
             updateTasksList(tasks) {
@@ -433,78 +741,81 @@
                 container.innerHTML = '';
                 
                 tasks.forEach(task => {
-                    const taskElement = this.createTaskElement(task);
+                    const taskElement = document.createElement('div');
+                    taskElement.className = 'border border-gray-200 rounded-lg p-4';
+                    taskElement.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <div class="flex-1">
+                                <h4 class="font-medium text-gray-900">${task.description}</h4>
+                                <p class="text-sm text-gray-500">ID: ${task.task_id}</p>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="rounded-full px-2 py-1 text-xs font-medium ${this.getStatusClass(task.status)}">
+                                    ${task.status}
+                                </span>
+                                <div class="text-sm text-gray-500">
+                                    ${task.progress}%
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mt-2">
+                            <div class="w-full bg-gray-200 rounded-full h-2">
+                                <div class="progress-bar h-2 rounded-full" style="width: ${task.progress}%"></div>
+                            </div>
+                        </div>
+                    `;
                     container.appendChild(taskElement);
                 });
-            }
-            
-            createTaskElement(task) {
-                const div = document.createElement('div');
-                div.className = 'card p-4';
-                
-                const statusClass = this.getStatusClass(task.status);
-                const progressPercent = task.progress || 0;
-                
-                div.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
-                        <h4 class="font-medium text-gray-900">${task.description}</h4>
-                        <span class="px-2 py-1 text-xs font-medium rounded-full ${statusClass}">
-                            ${task.status.replace('_', ' ')}
-                        </span>
-                    </div>
-                    <div class="flex items-center justify-between text-sm text-gray-500 mb-2">
-                        <span>ID: ${task.task_id}</span>
-                        <span>Agent: ${task.assigned_agent || 'Unassigned'}</span>
-                    </div>
-                    <div class="w-full bg-gray-200 rounded-full h-2 mb-2">
-                        <div class="progress-bar h-2 rounded-full" style="width: ${progressPercent}%"></div>
-                    </div>
-                    <div class="flex justify-between text-xs text-gray-500">
-                        <span>Progress: ${progressPercent.toFixed(1)}%</span>
-                        <span>Retries: ${task.retry_count}</span>
-                    </div>
-                `;
-                
-                return div;
             }
             
             updateAlertsList(alertSummary) {
                 const container = document.getElementById('alerts-list');
                 const countElement = document.getElementById('alert-count');
                 
-                const totalAlerts = alertSummary.critical_alerts + alertSummary.error_alerts + alertSummary.warning_alerts;
-                countElement.textContent = totalAlerts;
-                
-                if (totalAlerts > 0) {
-                    countElement.className = 'bg-red-100 text-red-800 text-xs font-medium px-2.5 py-0.5 rounded';
-                } else {
-                    countElement.className = 'bg-green-100 text-green-800 text-xs font-medium px-2.5 py-0.5 rounded';
-                }
+                countElement.textContent = alertSummary.total_alerts;
                 
                 container.innerHTML = '';
                 
                 alertSummary.recent_alerts.forEach(alert => {
-                    const alertElement = this.createAlertElement(alert);
+                    const alertElement = document.createElement('div');
+                    alertElement.className = `alert-card p-3 rounded-lg alert-${alert.severity}`;
+                    alertElement.innerHTML = `
+                        <div class="flex items-start justify-between">
+                            <div class="flex-1">
+                                <h4 class="font-medium text-gray-900">${alert.title}</h4>
+                                <p class="text-sm text-gray-600">${alert.message}</p>
+                                <p class="text-xs text-gray-500 mt-1">${new Date(alert.timestamp).toLocaleString()}</p>
+                            </div>
+                            <span class="text-xs font-medium px-2 py-1 rounded ${this.getAlertColor(alert.severity)}-100 text-${this.getAlertColor(alert.severity)}-800">
+                                ${alert.severity}
+                            </span>
+                        </div>
+                    `;
                     container.appendChild(alertElement);
                 });
             }
             
-            createAlertElement(alert) {
-                const div = document.createElement('div');
-                div.className = `alert-card p-3 alert-${alert.severity}`;
+            updatePerformanceList(performance) {
+                const container = document.getElementById('performance-list');
+                container.innerHTML = '';
                 
-                div.innerHTML = `
-                    <div class="flex items-start">
-                        <i class="fas fa-exclamation-triangle mt-1 mr-3 text-${this.getAlertColor(alert.severity)}"></i>
-                        <div class="flex-1">
-                            <h5 class="font-medium text-gray-900">${alert.title}</h5>
-                            <p class="text-sm text-gray-600">${alert.message}</p>
-                            <p class="text-xs text-gray-500 mt-1">${new Date(alert.created_at).toLocaleString()}</p>
+                performance.forEach(perf => {
+                    const perfElement = document.createElement('div');
+                    perfElement.className = 'border border-gray-200 rounded-lg p-3';
+                    perfElement.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <h4 class="font-medium text-gray-900">${perf.component}</h4>
+                                <p class="text-sm text-gray-500">${perf.status}</p>
+                            </div>
+                            <div class="text-right">
+                                <div class="text-sm font-medium">${perf.response_time_avg || 'N/A'}ms</div>
+                                <div class="text-xs text-gray-500">${perf.success_rate || 'N/A'}% success</div>
+                            </div>
                         </div>
-                    </div>
-                `;
-                
-                return div;
+                    `;
+                    container.appendChild(perfElement);
+                });
             }
             
             updateResourcesList(resources) {
@@ -512,63 +823,26 @@
                 container.innerHTML = '';
                 
                 resources.forEach(resource => {
-                    const resourceElement = this.createResourceElement(resource);
+                    const resourceElement = document.createElement('div');
+                    resourceElement.className = 'border border-gray-200 rounded-lg p-3';
+                    resourceElement.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <h4 class="font-medium text-gray-900">${resource.resource_type}</h4>
+                                <p class="text-sm text-gray-500">${resource.current_usage} ${resource.unit}</p>
+                            </div>
+                            <div class="text-right">
+                                <div class="text-sm font-medium">${resource.usage_percentage}%</div>
+                                <div class="text-xs text-gray-500">${resource.trend || 'N/A'}</div>
+                            </div>
+                        </div>
+                        <div class="mt-2">
+                            <div class="w-full bg-gray-200 rounded-full h-2">
+                                <div class="bg-blue-600 h-2 rounded-full" style="width: ${resource.usage_percentage}%"></div>
+                            </div>
+                        </div>
+                    `;
                     container.appendChild(resourceElement);
-                });
-            }
-            
-            createResourceElement(resource) {
-                const div = document.createElement('div');
-                div.className = 'flex items-center justify-between p-3 bg-gray-50 rounded-lg';
-                
-                const usagePercent = resource.usage_percentage || 0;
-                const colorClass = usagePercent > 80 ? 'text-red-600' : usagePercent > 60 ? 'text-yellow-600' : 'text-green-600';
-                
-                div.innerHTML = `
-                    <div>
-                        <h5 class="font-medium text-gray-900">${resource.resource_type}</h5>
-                        <p class="text-sm text-gray-500">${resource.current_usage} ${resource.unit}</p>
-                    </div>
-                    <div class="text-right">
-                        <p class="font-medium ${colorClass}">${usagePercent.toFixed(1)}%</p>
-                        <p class="text-xs text-gray-500">${resource.trend || 'stable'}</p>
-                    </div>
-                `;
-                
-                return div;
-            }
-            
-            updatePerformanceChart(performance) {
-                const ctx = document.getElementById('performance-chart').getContext('2d');
-                
-                if (this.charts.performance) {
-                    this.charts.performance.destroy();
-                }
-                
-                const labels = performance.map(p => p.component);
-                const data = performance.map(p => p.response_time_avg || 0);
-                
-                this.charts.performance = new Chart(ctx, {
-                    type: 'line',
-                    data: {
-                        labels: labels,
-                        datasets: [{
-                            label: 'Response Time (ms)',
-                            data: data,
-                            borderColor: '#3B82F6',
-                            backgroundColor: 'rgba(59, 130, 246, 0.1)',
-                            tension: 0.4
-                        }]
-                    },
-                    options: {
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: {
-                            y: {
-                                beginAtZero: true
-                            }
-                        }
-                    }
                 });
             }
             
@@ -582,65 +856,53 @@
                     const pending = await pendingResponse.json();
                     const completed = await completedResponse.json();
                     
-                    this.updateInterventionsList(pending, completed);
+                    this.updateInterventionsList([...pending, ...completed]);
                 } catch (error) {
                     console.error('Failed to load interventions:', error);
                 }
             }
             
-            updateInterventionsList(pending, completed) {
+            updateInterventionsList(interventions) {
                 const container = document.getElementById('interventions-list');
                 container.innerHTML = '';
                 
-                [...pending, ...completed].forEach(intervention => {
-                    const interventionElement = this.createInterventionElement(intervention);
+                interventions.forEach(intervention => {
+                    const interventionElement = document.createElement('div');
+                    interventionElement.className = 'border border-gray-200 rounded-lg p-3';
+                    interventionElement.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <div class="flex-1">
+                                <h4 class="font-medium text-gray-900">${intervention.title}</h4>
+                                <p class="text-sm text-gray-600">${intervention.description}</p>
+                                <p class="text-xs text-gray-500 mt-1">${new Date(intervention.requested_at).toLocaleString()}</p>
+                            </div>
+                            <div class="flex items-center space-x-2">
+                                <span class="rounded-full px-2 py-1 text-xs font-medium ${this.getInterventionStatusClass(intervention.status)}">
+                                    ${intervention.status}
+                                </span>
+                                ${intervention.status === 'pending' ? `
+                                    <button onclick="window.dashboard.executeIntervention('${intervention.id}')" class="text-blue-600 hover:text-blue-800 text-sm">
+                                        <i class="fas fa-play"></i>
+                                    </button>
+                                ` : ''}
+                            </div>
+                        </div>
+                    `;
                     container.appendChild(interventionElement);
                 });
             }
             
-            createInterventionElement(intervention) {
-                const div = document.createElement('div');
-                div.className = 'card p-3';
-                
-                const statusClass = this.getInterventionStatusClass(intervention.status);
-                
-                div.innerHTML = `
-                    <div class="flex items-center justify-between mb-2">
-                        <h5 class="font-medium text-gray-900">${intervention.title}</h5>
-                        <span class="px-2 py-1 text-xs font-medium rounded-full ${statusClass}">
-                            ${intervention.status}
-                        </span>
-                    </div>
-                    <p class="text-sm text-gray-600 mb-2">${intervention.description}</p>
-                    <div class="flex justify-between text-xs text-gray-500">
-                        <span>${intervention.type.replace('_', ' ')}</span>
-                        <span>${new Date(intervention.requested_at).toLocaleString()}</span>
-                    </div>
-                    ${intervention.status === 'pending' ? `
-                        <button onclick="dashboard.executeIntervention('${intervention.id}')" 
-                                class="mt-2 w-full bg-blue-600 text-white px-3 py-1 rounded text-sm hover:bg-blue-700">
-                            Execute
-                        </button>
-                    ` : ''}
-                `;
-                
-                return div;
-            }
-            
             async createIntervention() {
-                const formData = {
-                    type: document.getElementById('intervention-type').value,
-                    title: document.getElementById('intervention-title').value,
-                    description: document.getElementById('intervention-description').value,
-                    priority: document.getElementById('intervention-priority').value,
-                    status: 'pending',
-                    requested_by: 'dashboard_user',
-                    requested_at: new Date().toISOString(),
-                    target_component: 'system',
-                    parameters: {}
-                };
-                
                 try {
+                    const formData = {
+                        type: document.getElementById('intervention-type').value,
+                        title: document.getElementById('intervention-title').value,
+                        description: document.getElementById('intervention-description').value,
+                        target_component: document.getElementById('intervention-target').value,
+                        requested_by: 'dashboard_user',
+                        status: 'pending'
+                    };
+                    
                     const response = await fetch('/api/interventions', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
@@ -648,8 +910,8 @@
                     });
                     
                     if (response.ok) {
-                        this.hideInterventionModal();
                         this.showNotification('Intervention created successfully', 'success');
+                        this.hideInterventionModal();
                         this.loadInterventions();
                     } else {
                         throw new Error('Failed to create intervention');

@@ -377,13 +377,107 @@ class DashboardAgent:
             if format.lower() == "json":
                 return self.state.metrics.model_dump_json(indent=2)
             elif format.lower() == "csv":
-                # TODO: Implement CSV export
-                raise NotImplementedError("CSV export not yet implemented")
+                return await self._export_metrics_csv()
             else:
                 raise ValueError(f"Unsupported export format: {format}")
                 
         except Exception as e:
             logger.error(f"Failed to export metrics: {e}")
+            raise
+    
+    async def _export_metrics_csv(self) -> str:
+        """Export metrics as CSV format"""
+        try:
+            import csv
+            import io
+            
+            output = io.StringIO()
+            writer = csv.writer(output)
+            
+            # Write project summary
+            writer.writerow(["Project Summary"])
+            writer.writerow(["Project ID", self.state.metrics.project_summary.project_id])
+            writer.writerow(["Project Name", self.state.metrics.project_summary.project_name])
+            writer.writerow(["Status", self.state.metrics.project_summary.status])
+            writer.writerow(["Total Tasks", self.state.metrics.project_summary.total_tasks])
+            writer.writerow(["Completed Tasks", self.state.metrics.project_summary.completed_tasks])
+            writer.writerow(["In Progress Tasks", self.state.metrics.project_summary.in_progress_tasks])
+            writer.writerow(["Failed Tasks", self.state.metrics.project_summary.failed_tasks])
+            writer.writerow(["Overall Progress", f"{self.state.metrics.project_summary.overall_progress}%"])
+            writer.writerow([])
+            
+            # Write task summaries
+            writer.writerow(["Task Details"])
+            writer.writerow(["Task ID", "Description", "Status", "Progress", "Assigned Agent", "Priority", "Created At", "Updated At"])
+            for task in self.state.metrics.task_summaries:
+                writer.writerow([
+                    task.task_id,
+                    task.description,
+                    task.status,
+                    f"{task.progress}%",
+                    task.assigned_agent or "Unassigned",
+                    task.priority or "Normal",
+                    task.created_at.isoformat(),
+                    task.updated_at.isoformat()
+                ])
+            writer.writerow([])
+            
+            # Write performance summaries
+            writer.writerow(["Performance Metrics"])
+            writer.writerow(["Component", "Status", "Response Time (avg)", "Throughput", "Error Rate", "Success Rate"])
+            for perf in self.state.metrics.performance_summaries:
+                writer.writerow([
+                    perf.component,
+                    perf.status,
+                    f"{perf.response_time_avg}ms" if perf.response_time_avg else "N/A",
+                    f"{perf.throughput}/s" if perf.throughput else "N/A",
+                    f"{perf.error_rate}%" if perf.error_rate else "N/A",
+                    f"{perf.success_rate}%" if perf.success_rate else "N/A"
+                ])
+            writer.writerow([])
+            
+            # Write resource summaries
+            writer.writerow(["Resource Usage"])
+            writer.writerow(["Resource Type", "Current Usage", "Usage %", "Unit", "Limit", "Available", "Trend"])
+            for resource in self.state.metrics.resource_summaries:
+                writer.writerow([
+                    resource.resource_type,
+                    resource.current_usage,
+                    f"{resource.usage_percentage}%",
+                    resource.unit,
+                    resource.limit or "N/A",
+                    resource.available or "N/A",
+                    resource.trend or "N/A"
+                ])
+            writer.writerow([])
+            
+            # Write alert summary
+            writer.writerow(["Alert Summary"])
+            writer.writerow(["Total Alerts", self.state.metrics.alert_summary.total_alerts])
+            writer.writerow(["Critical Alerts", self.state.metrics.alert_summary.critical_alerts])
+            writer.writerow(["Error Alerts", self.state.metrics.alert_summary.error_alerts])
+            writer.writerow(["Warning Alerts", self.state.metrics.alert_summary.warning_alerts])
+            writer.writerow(["Active Alerts", self.state.metrics.alert_summary.active_alerts])
+            writer.writerow([])
+            
+            # Write recent interventions
+            writer.writerow(["Recent Interventions"])
+            writer.writerow(["ID", "Type", "Title", "Status", "Requested By", "Requested At", "Completed At"])
+            for intervention in self.state.metrics.recent_interventions:
+                writer.writerow([
+                    intervention.id,
+                    intervention.type,
+                    intervention.title,
+                    intervention.status,
+                    intervention.requested_by,
+                    intervention.requested_at.isoformat(),
+                    intervention.completed_at.isoformat() if intervention.completed_at else "Pending"
+                ])
+            
+            return output.getvalue()
+            
+        except Exception as e:
+            logger.error(f"Failed to export metrics as CSV: {e}")
             raise
     
     async def get_data_source_status(self) -> Dict[str, Any]:
