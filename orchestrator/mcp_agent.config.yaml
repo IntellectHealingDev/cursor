@@ -42,6 +42,10 @@ mcp:
       command: "python"
       args: ["-m", "src.tools.hitl_tools"]
       description: "Human-in-the-Loop MCP server for agent-human interaction"
+    hitl_notifications:
+      command: "python"
+      args: ["-m", "src.tools.hitl_notification_tools"]
+      description: "Enhanced HITL notification server for Phase 7.3 integration"
 
 openai:
   default_model: "gpt-4o"

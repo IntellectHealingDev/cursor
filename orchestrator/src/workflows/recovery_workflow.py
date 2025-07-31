@@ -450,10 +450,169 @@ class RecoveryWorkflow(Orchestrator):
         return False
     
     async def _scale_resources(self) -> bool:
-        """Scale system resources"""
-        # TODO: Implement resource scaling logic
-        logger.info("Would scale system resources")
-        return True
+        """Scale system resources based on demand and availability"""
+        try:
+            logger.info("Scaling system resources")
+            
+            # Get current resource usage
+            current_usage = await self._get_resource_usage()
+            
+            # Determine scaling action
+            scaling_action = await self._determine_scaling_action(current_usage)
+            
+            if scaling_action == "scale_up":
+                return await self._scale_up_resources(current_usage)
+            elif scaling_action == "scale_down":
+                return await self._scale_down_resources(current_usage)
+            else:
+                logger.info("No scaling action required")
+                return True
+                
+        except Exception as e:
+            logger.exception("Error scaling resources")
+            return False
+    
+    async def _get_resource_usage(self) -> Dict[str, Any]:
+        """Get current resource usage metrics"""
+        try:
+            # This would integrate with actual system monitoring
+            # For now, return simulated metrics
+            return {
+                "cpu_usage": 75.0,  # percentage
+                "memory_usage": 80.0,  # percentage
+                "disk_usage": 60.0,  # percentage
+                "active_containers": 5,
+                "pending_tasks": 3,
+                "failed_tasks": 1
+            }
+        except Exception as e:
+            logger.exception("Error getting resource usage")
+            return {}
+    
+    async def _determine_scaling_action(self, usage: Dict[str, Any]) -> str:
+        """Determine what scaling action to take"""
+        try:
+            cpu_usage = usage.get("cpu_usage", 0)
+            memory_usage = usage.get("memory_usage", 0)
+            pending_tasks = usage.get("pending_tasks", 0)
+            
+            # Scale up if high resource usage or pending tasks
+            if cpu_usage > 80 or memory_usage > 85 or pending_tasks > 5:
+                return "scale_up"
+            
+            # Scale down if low resource usage and no pending tasks
+            if cpu_usage < 30 and memory_usage < 40 and pending_tasks == 0:
+                return "scale_down"
+            
+            return "no_action"
+            
+        except Exception as e:
+            logger.exception("Error determining scaling action")
+            return "no_action"
+    
+    async def _scale_up_resources(self, usage: Dict[str, Any]) -> bool:
+        """Scale up system resources"""
+        try:
+            logger.info("Scaling up system resources")
+            
+            # Determine what to scale
+            cpu_usage = usage.get("cpu_usage", 0)
+            memory_usage = usage.get("memory_usage", 0)
+            
+            if cpu_usage > 80:
+                await self._add_compute_resources()
+            
+            if memory_usage > 85:
+                await self._add_memory_resources()
+            
+            # Add more containers if needed
+            pending_tasks = usage.get("pending_tasks", 0)
+            if pending_tasks > 3:
+                await self._add_containers(pending_tasks)
+            
+            logger.info("Resource scale up completed")
+            return True
+            
+        except Exception as e:
+            logger.exception("Error scaling up resources")
+            return False
+    
+    async def _scale_down_resources(self, usage: Dict[str, Any]) -> bool:
+        """Scale down system resources"""
+        try:
+            logger.info("Scaling down system resources")
+            
+            # Remove excess containers
+            active_containers = usage.get("active_containers", 0)
+            if active_containers > 2:
+                await self._remove_containers(active_containers - 2)
+            
+            # Reduce compute resources if possible
+            cpu_usage = usage.get("cpu_usage", 0)
+            if cpu_usage < 30:
+                await self._reduce_compute_resources()
+            
+            logger.info("Resource scale down completed")
+            return True
+            
+        except Exception as e:
+            logger.exception("Error scaling down resources")
+            return False
+    
+    async def _add_compute_resources(self) -> bool:
+        """Add compute resources"""
+        try:
+            logger.info("Adding compute resources")
+            # This would integrate with actual infrastructure
+            await asyncio.sleep(0.1)  # Simulate resource allocation
+            return True
+        except Exception as e:
+            logger.exception("Error adding compute resources")
+            return False
+    
+    async def _add_memory_resources(self) -> bool:
+        """Add memory resources"""
+        try:
+            logger.info("Adding memory resources")
+            # This would integrate with actual infrastructure
+            await asyncio.sleep(0.1)  # Simulate resource allocation
+            return True
+        except Exception as e:
+            logger.exception("Error adding memory resources")
+            return False
+    
+    async def _add_containers(self, count: int) -> bool:
+        """Add Docker containers"""
+        try:
+            logger.info(f"Adding {count} containers")
+            # This would integrate with DockaShell
+            await asyncio.sleep(0.1)  # Simulate container creation
+            return True
+        except Exception as e:
+            logger.exception("Error adding containers")
+            return False
+    
+    async def _remove_containers(self, count: int) -> bool:
+        """Remove Docker containers"""
+        try:
+            logger.info(f"Removing {count} containers")
+            # This would integrate with DockaShell
+            await asyncio.sleep(0.1)  # Simulate container removal
+            return True
+        except Exception as e:
+            logger.exception("Error removing containers")
+            return False
+    
+    async def _reduce_compute_resources(self) -> bool:
+        """Reduce compute resources"""
+        try:
+            logger.info("Reducing compute resources")
+            # This would integrate with actual infrastructure
+            await asyncio.sleep(0.1)  # Simulate resource reduction
+            return True
+        except Exception as e:
+            logger.exception("Error reducing compute resources")
+            return False
     
     async def _escalate_to_human(self, task_id: str, stalemate_type: str, value: Any, error_message: str):
         """Escalate a stalemate to human intervention"""

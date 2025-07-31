@@ -16,13 +16,18 @@ import re
 
 from ..models.security import (
     SecurityLevel, SecurityViolation, SecurityViolationType,
-    SecurityMetrics, SecurityAudit
+    SecurityMetrics, SecurityAudit, AlertSeverity, SecurityAlert
 )
 from .credential_manager import credential_manager
 from .mtls_manager import mtls_manager
 from .security_scanner import security_scanner
 from .access_control import access_control_manager
 from .sandbox_manager import sandbox_manager
+from .ip_access_control import ip_access_control_manager
+from .rate_limiter import rate_limiter
+from .credential_rotation import credential_rotation_manager
+from .permission_revocation import permission_revocation_manager
+from .security_alerts import security_alert_manager
 
 
 class SecurityManager:
@@ -53,6 +58,13 @@ class SecurityManager:
         self.security_scanner = security_scanner
         self.access_control_manager = access_control_manager
         self.sandbox_manager = sandbox_manager
+        
+        # Phase 7.2 components
+        self.ip_access_control_manager = ip_access_control_manager
+        self.rate_limiter = rate_limiter
+        self.credential_rotation_manager = credential_rotation_manager
+        self.permission_revocation_manager = permission_revocation_manager
+        self.security_alert_manager = security_alert_manager
         
         # Security metrics and monitoring
         self._security_metrics = SecurityMetrics()
@@ -717,6 +729,234 @@ class SecurityManager:
         except Exception as e:
             logger.error(f"Failed to get security events: {e}")
             return []
+    
+    # Phase 7.2 Security Implementation Methods
+    
+    async def validate_ip_access(
+        self,
+        ip_address: str,
+        agent_id: str,
+        resource_type: str,
+        resource_identifier: str
+    ) -> Dict[str, Any]:
+        """
+        Validate IP-based access control.
+        
+        Args:
+            ip_address: IP address to validate
+            agent_id: ID of the agent making the request
+            resource_type: Type of resource being accessed
+            resource_identifier: Specific resource identifier
+            
+        Returns:
+            IP validation result
+        """
+        try:
+            return await self.ip_access_control_manager.validate_ip_access(
+                ip_address, agent_id, resource_type, resource_identifier
+            )
+        except Exception as e:
+            logger.error(f"Error validating IP access: {e}")
+            return {
+                "allowed": False,
+                "reason": "validation_error",
+                "details": {"error": str(e)}
+            }
+    
+    async def check_rate_limit(
+        self,
+        target_type: str,
+        target_identifier: str,
+        rate_limit_type: str,
+        value: int = 1,
+        agent_id: str = None
+    ) -> Dict[str, Any]:
+        """
+        Check rate limiting for a target.
+        
+        Args:
+            target_type: Type of target (agent, ip, endpoint, credential)
+            target_identifier: Specific target identifier
+            rate_limit_type: Type of rate limiting
+            value: Value to check against the limit
+            agent_id: ID of the agent making the request
+            
+        Returns:
+            Rate limit check result
+        """
+        try:
+            from ..models.security import RateLimitType
+            rate_limit_enum = RateLimitType(rate_limit_type)
+            
+            return await self.rate_limiter.check_rate_limit(
+                target_type, target_identifier, rate_limit_enum, value, agent_id
+            )
+        except Exception as e:
+            logger.error(f"Error checking rate limit: {e}")
+            return {
+                "allowed": False,
+                "reason": "check_error",
+                "details": {"error": str(e)}
+            }
+    
+    async def check_credential_expiration(
+        self,
+        credential_id: str,
+        requesting_agent_id: str
+    ) -> Dict[str, Any]:
+        """
+        Check if a credential is expired or nearing expiration.
+        
+        Args:
+            credential_id: ID of the credential to check
+            requesting_agent_id: ID of the agent requesting the check
+            
+        Returns:
+            Expiration status and details
+        """
+        try:
+            return await self.credential_rotation_manager.check_credential_expiration(
+                credential_id, requesting_agent_id
+            )
+        except Exception as e:
+            logger.error(f"Error checking credential expiration: {e}")
+            return {
+                "expired": False,
+                "reason": "check_error",
+                "details": {"error": str(e)}
+            }
+    
+    async def revoke_agent_permissions(
+        self,
+        agent_id: str,
+        revocation_reason: str = "security_violation",
+        revoked_by: str = "system"
+    ) -> Dict[str, Any]:
+        """
+        Revoke all permissions for an agent.
+        
+        Args:
+            agent_id: ID of the agent whose permissions to revoke
+            revocation_reason: Reason for revocation
+            revoked_by: ID of the entity revoking permissions
+            
+        Returns:
+            Revocation result
+        """
+        try:
+            return await self.permission_revocation_manager.revoke_permissions(
+                agent_id, revocation_reason=revocation_reason, revoked_by=revoked_by
+            )
+        except Exception as e:
+            logger.error(f"Error revoking agent permissions: {e}")
+            return {
+                "success": False,
+                "reason": "revocation_error",
+                "details": {"error": str(e)}
+            }
+    
+    async def create_security_alert(
+        self,
+        title: str,
+        description: str,
+        severity: str,
+        alert_type: str,
+        source_id: str,
+        source_type: str,
+        details: Dict[str, Any] = None
+    ) -> SecurityAlert:
+        """
+        Create a security alert.
+        
+        Args:
+            title: Alert title
+            description: Alert description
+            severity: Alert severity level
+            alert_type: Type of alert
+            source_id: ID of the source
+            source_type: Type of source
+            details: Additional details
+            
+        Returns:
+            The created security alert
+        """
+        try:
+            severity_enum = AlertSeverity(severity)
+            return await self.security_alert_manager.create_alert(
+                title, description, severity_enum, alert_type,
+                source_id, source_type, details
+            )
+        except Exception as e:
+            logger.error(f"Error creating security alert: {e}")
+            raise
+    
+    async def get_security_alerts(
+        self,
+        status: str = None,
+        severity: str = None,
+        hours: int = 24
+    ) -> List[SecurityAlert]:
+        """
+        Get security alerts with optional filtering.
+        
+        Args:
+            status: Filter by alert status
+            severity: Filter by alert severity
+            hours: Number of hours to look back
+            
+        Returns:
+            List of matching alerts
+        """
+        try:
+            status_enum = AlertStatus(status) if status else None
+            severity_enum = AlertSeverity(severity) if severity else None
+            
+            return await self.security_alert_manager.get_alerts(
+                status_enum, severity_enum, hours=hours
+            )
+        except Exception as e:
+            logger.error(f"Error getting security alerts: {e}")
+            return []
+    
+    async def get_phase_7_2_metrics(self) -> Dict[str, Any]:
+        """
+        Get comprehensive Phase 7.2 security metrics.
+        
+        Returns:
+            Phase 7.2 metrics
+        """
+        try:
+            # Get metrics from all Phase 7.2 components
+            alert_stats = await self.security_alert_manager.get_alert_statistics()
+            rate_limit_violations = await self.rate_limiter.get_rate_limit_violations(hours=24)
+            ip_violations = await self.ip_access_control_manager.get_ip_violations(hours=24)
+            credentials_needing_rotation = await self.credential_rotation_manager.get_credentials_needing_rotation()
+            pending_revocations = await self.permission_revocation_manager.get_pending_revocations()
+            
+            return {
+                "alerts": alert_stats,
+                "rate_limiting": {
+                    "violations_24h": len(rate_limit_violations),
+                    "active_configs": len(await self.rate_limiter.list_rate_limits(active_only=True))
+                },
+                "ip_access_control": {
+                    "violations_24h": len(ip_violations),
+                    "active_configs": len(await self.ip_access_control_manager.list_ip_access_controls(active_only=True))
+                },
+                "credential_rotation": {
+                    "credentials_needing_rotation": len(credentials_needing_rotation),
+                    "active_policies": len(await self.credential_rotation_manager.list_rotation_policies(active_only=True))
+                },
+                "permission_revocation": {
+                    "pending_revocations": len(pending_revocations),
+                    "active_policies": len(await self.permission_revocation_manager.list_rotation_policies(active_only=True))
+                },
+                "timestamp": datetime.utcnow().isoformat()
+            }
+            
+        except Exception as e:
+            logger.error(f"Error getting Phase 7.2 metrics: {e}")
+            return {"error": str(e)}
 
 
 # Global security manager instance

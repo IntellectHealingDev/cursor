@@ -85,6 +85,143 @@ class SecurityViolationType(str, Enum):
     API_ABUSE = "api_abuse"
     RATE_LIMIT_VIOLATION = "rate_limit_violation"
     SANDBOX_VIOLATION = "sandbox_violation"
+    IP_VIOLATION = "ip_violation"
+    CREDENTIAL_EXPIRATION = "credential_expiration"
+    PERMISSION_EXPIRATION = "permission_expiration"
+
+
+class AlertSeverity(str, Enum):
+    """Alert severity levels"""
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
+class AlertStatus(str, Enum):
+    """Alert status"""
+    ACTIVE = "active"
+    ACKNOWLEDGED = "acknowledged"
+    RESOLVED = "resolved"
+    ESCALATED = "escalated"
+
+
+class RateLimitType(str, Enum):
+    """Types of rate limiting"""
+    REQUESTS_PER_MINUTE = "requests_per_minute"
+    REQUESTS_PER_HOUR = "requests_per_hour"
+    REQUESTS_PER_DAY = "requests_per_day"
+    CONCURRENT_REQUESTS = "concurrent_requests"
+    TOKENS_PER_MINUTE = "tokens_per_minute"
+    TOKENS_PER_HOUR = "tokens_per_hour"
+
+
+class IPAccessControl(BaseModel):
+    """IP-based access control configuration"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    name: str
+    description: str
+    allowed_ips: List[str] = Field(default_factory=list)  # IP addresses or CIDR ranges
+    blocked_ips: List[str] = Field(default_factory=list)  # IP addresses or CIDR ranges
+    allowed_countries: List[str] = Field(default_factory=list)  # ISO country codes
+    blocked_countries: List[str] = Field(default_factory=list)  # ISO country codes
+    security_level: SecurityLevel = SecurityLevel.MEDIUM
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RateLimitConfig(BaseModel):
+    """Rate limiting configuration"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    name: str
+    description: str
+    rate_limit_type: RateLimitType
+    limit_value: int
+    window_seconds: int
+    target_type: str  # "agent", "ip", "endpoint", "credential"
+    target_identifier: str
+    security_level: SecurityLevel = SecurityLevel.MEDIUM
+    action_on_violation: str = "block"  # "block", "throttle", "log", "alert"
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class RateLimitViolation(BaseModel):
+    """Rate limit violation record"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    config_id: str
+    target_type: str
+    target_identifier: str
+    violation_count: int
+    window_start: datetime
+    window_end: datetime
+    action_taken: str
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+class SecurityAlert(BaseModel):
+    """Security alert model"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    title: str
+    description: str
+    severity: AlertSeverity
+    alert_type: str  # "security_violation", "rate_limit", "credential_expiration", etc.
+    source_id: str  # ID of the source (agent, credential, etc.)
+    source_type: str  # Type of source
+    details: Dict[str, Any] = Field(default_factory=dict)
+    status: AlertStatus = AlertStatus.ACTIVE
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    acknowledged_at: Optional[datetime] = None
+    acknowledged_by: Optional[str] = None
+    resolved_at: Optional[datetime] = None
+    resolved_by: Optional[str] = None
+    escalation_level: int = 0
+    auto_resolve_after: Optional[datetime] = None
+
+
+class AutomatedResponse(BaseModel):
+    """Automated response configuration"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    name: str
+    description: str
+    trigger_conditions: Dict[str, Any] = Field(default_factory=dict)
+    actions: List[Dict[str, Any]] = Field(default_factory=list)
+    severity_threshold: AlertSeverity = AlertSeverity.WARNING
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class CredentialRotationPolicy(BaseModel):
+    """Credential rotation policy"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    name: str
+    description: str
+    credential_type: CredentialType
+    rotation_interval_days: int
+    warning_days_before_expiry: int = 7
+    auto_rotation: bool = False
+    rotation_method: str = "manual"  # "manual", "auto", "scheduled"
+    notification_channels: List[str] = Field(default_factory=list)
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class PermissionRevocationPolicy(BaseModel):
+    """Permission revocation policy"""
+    id: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    name: str
+    description: str
+    revocation_conditions: Dict[str, Any] = Field(default_factory=dict)
+    revocation_actions: List[Dict[str, Any]] = Field(default_factory=list)
+    notification_required: bool = True
+    approval_required: bool = False
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 
 class Credential(BaseModel):
@@ -103,12 +240,11 @@ class Credential(BaseModel):
     usage_count: int = 0
     is_active: bool = True
     metadata: Dict[str, Any] = Field(default_factory=dict)
-    
+
     def get_hash(self) -> str:
-        """Get a hash of the credential for comparison"""
-        return hashlib.sha256(
-            f"{self.name}:{self.credential_type}:{self.resource_identifier}".encode()
-        ).hexdigest()
+        """Generate a hash for the credential"""
+        content = f"{self.name}:{self.credential_type}:{self.resource_identifier}"
+        return hashlib.sha256(content.encode()).hexdigest()
 
 
 class Permission(BaseModel):
@@ -212,6 +348,9 @@ class SecurityMetrics(BaseModel):
     security_audits_completed: int = 0
     average_security_score: float = 0.0
     system_health_score: float = Field(ge=0.0, le=1.0, default=1.0)
+    active_alerts: int = 0
+    rate_limit_violations: int = 0
+    ip_violations: int = 0
 
 
 class OutputValidationRule(BaseModel):

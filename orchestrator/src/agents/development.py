@@ -302,3 +302,51 @@ class AgentRegistry:
         # Sort by number of matching capabilities (descending)
         matching_agents.sort(key=lambda x: x[1], reverse=True)
         return matching_agents[0][0]  # Return the agent with most matching capabilities
+
+    async def initialize(self) -> bool:
+        """Initialize the agent registry."""
+        try:
+            # Register default agents
+            self.register_agent(FrontendDevAgent())
+            self.register_agent(BackendDevAgent())
+            self.register_agent(DatabaseDevAgent())
+            self.register_agent(TestingAgent())
+            self.register_agent(CodeIntegrationAgent())
+            
+            logger.info(f"Agent registry initialized with {len(self.agents)} agents")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to initialize agent registry: {e}")
+            return False
+
+    async def get_agent(self, agent_id: str) -> Optional[Dict[str, Any]]:
+        """Get agent information by ID."""
+        try:
+            for agent in self.agents:
+                if agent.name == agent_id:
+                    return {
+                        "id": agent.name,
+                        "name": agent.name,
+                        "capabilities": agent.capabilities,
+                        "instruction": agent.instruction,
+                        "server_names": agent.server_names
+                    }
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"Failed to get agent {agent_id}: {e}")
+            return None
+
+    def list_agents(self) -> List[Dict[str, Any]]:
+        """List all registered agents."""
+        return [
+            {
+                "id": agent.name,
+                "name": agent.name,
+                "capabilities": agent.capabilities,
+                "server_names": agent.server_names
+            }
+            for agent in self.agents
+        ]

@@ -11,6 +11,8 @@ from typing import Dict, List, Optional, Any, Set
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import csv
+import io
 
 from loguru import logger
 from pydantic import BaseModel
@@ -20,6 +22,9 @@ from ..models.dashboard import (
     Intervention, InterventionType, InterventionStatus
 )
 from ..agents.dashboard_agent import DashboardAgent
+from ..workflows.progress_tracker import ProgressTracker
+from ..workflows.hierarchical_management import HierarchicalOrchestrator
+from ..agents.agent_registry import AgentRegistry
 
 
 @dataclass
@@ -52,9 +57,16 @@ class DashboardWorkflow:
         self.update_task: Optional[asyncio.Task] = None
         self.websocket_connections: Dict[str, Any] = {}
         
-        # Intervention management
+        # Intervention management with persistent storage
         self.pending_interventions: Dict[str, Intervention] = {}
         self.completed_interventions: List[Intervention] = []
+        self.intervention_storage_file = Path(f"data/interventions_{project_id}.json")
+        self.intervention_storage_file.parent.mkdir(exist_ok=True)
+        
+        # Integration with other components
+        self.progress_tracker: Optional[ProgressTracker] = None
+        self.hierarchical_orchestrator: Optional[HierarchicalOrchestrator] = None
+        self.agent_registry: Optional[AgentRegistry] = None
         
         # State management
         self.is_running = False
@@ -71,6 +83,12 @@ class DashboardWorkflow:
             success = await self.dashboard_agent.initialize()
             if not success:
                 raise Exception("Failed to initialize dashboard agent")
+            
+            # Initialize integrations
+            await self._initialize_integrations()
+            
+            # Load persistent intervention data
+            await self._load_interventions()
             
             # Start metrics update loop
             self.is_running = True
@@ -250,12 +268,19 @@ class DashboardWorkflow:
     async def create_intervention(self, intervention: Intervention) -> str:
         """Create a new intervention"""
         try:
-            # Validate intervention
+            # Generate unique ID if not provided
             if not intervention.id:
-                intervention.id = f"intervention_{datetime.utcnow().timestamp()}"
+                intervention.id = f"intervention_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}_{len(self.pending_interventions)}"
             
-            if intervention.status == InterventionStatus.PENDING:
-                self.pending_interventions[intervention.id] = intervention
+            # Set initial status
+            intervention.status = InterventionStatus.PENDING
+            intervention.requested_at = datetime.utcnow()
+            
+            # Store intervention
+            self.pending_interventions[intervention.id] = intervention
+            
+            # Save to persistent storage
+            await self._save_interventions()
             
             logger.info(f"Created intervention {intervention.id}: {intervention.title}")
             return intervention.id
@@ -268,27 +293,36 @@ class DashboardWorkflow:
         """Execute a pending intervention"""
         try:
             if intervention_id not in self.pending_interventions:
-                raise ValueError(f"Intervention {intervention_id} not found or not pending")
+                logger.error(f"Intervention {intervention_id} not found")
+                return False
             
             intervention = self.pending_interventions[intervention_id]
-            intervention.status = InterventionStatus.IN_PROGRESS
             
-            # Execute based on intervention type
+            # Update status
+            intervention.status = InterventionStatus.IN_PROGRESS
+            intervention.completed_by = executor_id
+            
+            # Execute the intervention logic
             success = await self._execute_intervention_logic(intervention)
             
+            # Update final status
             if success:
                 intervention.status = InterventionStatus.COMPLETED
                 intervention.completed_at = datetime.utcnow()
-                intervention.completed_by = executor_id
+                intervention.result = {"success": True, "executed_at": intervention.completed_at.isoformat()}
             else:
                 intervention.status = InterventionStatus.FAILED
-                intervention.error_message = "Intervention execution failed"
+                intervention.completed_at = datetime.utcnow()
+                intervention.result = {"success": False, "executed_at": intervention.completed_at.isoformat()}
             
-            # Move to completed list
+            # Move to completed interventions
             self.completed_interventions.append(intervention)
             del self.pending_interventions[intervention_id]
             
-            logger.info(f"Executed intervention {intervention_id} with status: {intervention.status}")
+            # Save to persistent storage
+            await self._save_interventions()
+            
+            logger.info(f"Executed intervention {intervention_id}: {intervention.title} - Success: {success}")
             return success
             
         except Exception as e:
@@ -327,29 +361,74 @@ class DashboardWorkflow:
             new_priority = intervention.parameters.get("priority")
             
             if not task_id or not new_priority:
+                intervention.error_message = "Missing task_id or priority parameter"
                 return False
             
-            # TODO: Implement actual task priority change
-            # This would typically involve updating the task in the progress tracker
-            logger.info(f"Changed priority of task {task_id} to {new_priority}")
-            return True
+            if not self.progress_tracker:
+                intervention.error_message = "Progress tracker not available"
+                return False
+            
+            # Update task priority in progress tracker
+            success = await self.progress_tracker.update_task_priority(task_id, new_priority)
+            
+            if success:
+                intervention.result = {
+                    "task_id": task_id,
+                    "old_priority": intervention.parameters.get("old_priority"),
+                    "new_priority": new_priority,
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Changed priority of task {task_id} to {new_priority}")
+            else:
+                intervention.error_message = f"Failed to update task {task_id} priority"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error changing task priority: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _adjust_scope(self, intervention: Intervention) -> bool:
         """Adjust project scope"""
         try:
             scope_changes = intervention.parameters.get("scope_changes", {})
+            scope_type = intervention.parameters.get("scope_type", "requirements")
             
-            # TODO: Implement actual scope adjustment
-            # This would typically involve updating project requirements
-            logger.info(f"Adjusted project scope: {scope_changes}")
-            return True
+            if not scope_changes:
+                intervention.error_message = "No scope changes specified"
+                return False
+            
+            if not self.hierarchical_orchestrator:
+                intervention.error_message = "Hierarchical orchestrator not available"
+                return False
+            
+            # Apply scope changes based on type
+            if scope_type == "requirements":
+                success = await self.hierarchical_orchestrator.update_project_requirements(scope_changes)
+            elif scope_type == "tasks":
+                success = await self.hierarchical_orchestrator.update_project_tasks(scope_changes)
+            elif scope_type == "timeline":
+                success = await self.hierarchical_orchestrator.update_project_timeline(scope_changes)
+            else:
+                intervention.error_message = f"Unknown scope type: {scope_type}"
+                return False
+            
+            if success:
+                intervention.result = {
+                    "scope_type": scope_type,
+                    "scope_changes": scope_changes,
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Adjusted project scope ({scope_type}): {scope_changes}")
+            else:
+                intervention.error_message = f"Failed to adjust scope for type {scope_type}"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error adjusting scope: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _reassign_agent(self, intervention: Intervention) -> bool:
@@ -359,14 +438,39 @@ class DashboardWorkflow:
             new_agent_id = intervention.parameters.get("agent_id")
             
             if not task_id or not new_agent_id:
+                intervention.error_message = "Missing task_id or agent_id parameter"
                 return False
             
-            # TODO: Implement actual agent reassignment
-            logger.info(f"Reassigned task {task_id} to agent {new_agent_id}")
-            return True
+            if not self.progress_tracker or not self.agent_registry:
+                intervention.error_message = "Progress tracker or agent registry not available"
+                return False
+            
+            # Verify agent exists and is available
+            agent_info = await self.agent_registry.get_agent(new_agent_id)
+            if not agent_info:
+                intervention.error_message = f"Agent {new_agent_id} not found"
+                return False
+            
+            # Update task assignment in progress tracker
+            success = await self.progress_tracker.reassign_task(task_id, new_agent_id)
+            
+            if success:
+                intervention.result = {
+                    "task_id": task_id,
+                    "old_agent_id": intervention.parameters.get("old_agent_id"),
+                    "new_agent_id": new_agent_id,
+                    "agent_info": agent_info,
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Reassigned task {task_id} to agent {new_agent_id}")
+            else:
+                intervention.error_message = f"Failed to reassign task {task_id} to agent {new_agent_id}"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error reassigning agent: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _pause_workflow(self, intervention: Intervention) -> bool:
@@ -375,14 +479,31 @@ class DashboardWorkflow:
             workflow_id = intervention.parameters.get("workflow_id")
             
             if not workflow_id:
+                intervention.error_message = "Missing workflow_id parameter"
                 return False
             
-            # TODO: Implement actual workflow pause
-            logger.info(f"Paused workflow {workflow_id}")
-            return True
+            if not self.hierarchical_orchestrator:
+                intervention.error_message = "Hierarchical orchestrator not available"
+                return False
+            
+            # Pause workflow in hierarchical orchestrator
+            success = await self.hierarchical_orchestrator.pause_workflow(workflow_id)
+            
+            if success:
+                intervention.result = {
+                    "workflow_id": workflow_id,
+                    "action": "pause",
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Paused workflow {workflow_id}")
+            else:
+                intervention.error_message = f"Failed to pause workflow {workflow_id}"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error pausing workflow: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _resume_workflow(self, intervention: Intervention) -> bool:
@@ -391,14 +512,31 @@ class DashboardWorkflow:
             workflow_id = intervention.parameters.get("workflow_id")
             
             if not workflow_id:
+                intervention.error_message = "Missing workflow_id parameter"
                 return False
             
-            # TODO: Implement actual workflow resume
-            logger.info(f"Resumed workflow {workflow_id}")
-            return True
+            if not self.hierarchical_orchestrator:
+                intervention.error_message = "Hierarchical orchestrator not available"
+                return False
+            
+            # Resume workflow in hierarchical orchestrator
+            success = await self.hierarchical_orchestrator.resume_workflow(workflow_id)
+            
+            if success:
+                intervention.result = {
+                    "workflow_id": workflow_id,
+                    "action": "resume",
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Resumed workflow {workflow_id}")
+            else:
+                intervention.error_message = f"Failed to resume workflow {workflow_id}"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error resuming workflow: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _cancel_workflow(self, intervention: Intervention) -> bool:
@@ -407,27 +545,57 @@ class DashboardWorkflow:
             workflow_id = intervention.parameters.get("workflow_id")
             
             if not workflow_id:
+                intervention.error_message = "Missing workflow_id parameter"
                 return False
             
-            # TODO: Implement actual workflow cancellation
-            logger.info(f"Cancelled workflow {workflow_id}")
-            return True
+            if not self.hierarchical_orchestrator:
+                intervention.error_message = "Hierarchical orchestrator not available"
+                return False
+            
+            # Cancel workflow in hierarchical orchestrator
+            success = await self.hierarchical_orchestrator.cancel_workflow(workflow_id)
+            
+            if success:
+                intervention.result = {
+                    "workflow_id": workflow_id,
+                    "action": "cancel",
+                    "updated_at": datetime.utcnow().isoformat()
+                }
+                logger.info(f"Cancelled workflow {workflow_id}")
+            else:
+                intervention.error_message = f"Failed to cancel workflow {workflow_id}"
+            
+            return success
             
         except Exception as e:
             logger.error(f"Error cancelling workflow: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def _update_system_config(self, intervention: Intervention) -> bool:
         """Update system configuration"""
         try:
-            config_changes = intervention.parameters.get("config_changes", {})
+            config_updates = intervention.parameters.get("config_updates", {})
             
-            # TODO: Implement actual system configuration update
-            logger.info(f"Updated system configuration: {config_changes}")
+            if not config_updates:
+                intervention.error_message = "No configuration updates specified"
+                return False
+            
+            # Update dashboard configuration
+            for key, value in config_updates.items():
+                if hasattr(self.config, key):
+                    setattr(self.config, key, value)
+            
+            intervention.result = {
+                "config_updates": config_updates,
+                "updated_at": datetime.utcnow().isoformat()
+            }
+            logger.info(f"Updated system configuration: {config_updates}")
             return True
             
         except Exception as e:
-            logger.error(f"Error updating system configuration: {e}")
+            logger.error(f"Error updating system config: {e}")
+            intervention.error_message = str(e)
             return False
     
     async def get_pending_interventions(self) -> List[Intervention]:
@@ -468,3 +636,98 @@ class DashboardWorkflow:
             "last_metrics_update": self.last_metrics_update.isoformat(),
             "data_source_status": await self.dashboard_agent.get_data_source_status()
         } 
+
+    async def export_metrics_csv(self) -> str:
+        """Export metrics as CSV"""
+        try:
+            metrics = await self.get_metrics()
+            
+            # Create CSV content
+            output = io.StringIO()
+            writer = csv.writer(output)
+            
+            # Write project summary
+            writer.writerow(["Project Summary"])
+            writer.writerow(["Project ID", metrics.project_summary.project_id])
+            writer.writerow(["Project Name", metrics.project_summary.project_name])
+            writer.writerow(["Status", metrics.project_summary.status])
+            writer.writerow(["Total Tasks", metrics.project_summary.total_tasks])
+            writer.writerow(["Completed Tasks", metrics.project_summary.completed_tasks])
+            writer.writerow(["In Progress Tasks", metrics.project_summary.in_progress_tasks])
+            writer.writerow(["Failed Tasks", metrics.project_summary.failed_tasks])
+            writer.writerow(["Overall Progress", f"{metrics.project_summary.overall_progress}%"])
+            writer.writerow([])
+            
+            # Write task summaries
+            writer.writerow(["Task Details"])
+            writer.writerow(["Task ID", "Description", "Status", "Progress", "Assigned Agent", "Priority", "Created At", "Updated At"])
+            for task in metrics.task_summaries:
+                writer.writerow([
+                    task.task_id,
+                    task.description,
+                    task.status,
+                    f"{task.progress}%",
+                    task.assigned_agent or "Unassigned",
+                    task.priority or "Normal",
+                    task.created_at.isoformat(),
+                    task.updated_at.isoformat()
+                ])
+            writer.writerow([])
+            
+            # Write performance summaries
+            writer.writerow(["Performance Metrics"])
+            writer.writerow(["Component", "Status", "Response Time (avg)", "Throughput", "Error Rate", "Success Rate"])
+            for perf in metrics.performance_summaries:
+                writer.writerow([
+                    perf.component,
+                    perf.status,
+                    f"{perf.response_time_avg}ms" if perf.response_time_avg else "N/A",
+                    f"{perf.throughput}/s" if perf.throughput else "N/A",
+                    f"{perf.error_rate}%" if perf.error_rate else "N/A",
+                    f"{perf.success_rate}%" if perf.success_rate else "N/A"
+                ])
+            writer.writerow([])
+            
+            # Write resource summaries
+            writer.writerow(["Resource Usage"])
+            writer.writerow(["Resource Type", "Current Usage", "Usage %", "Unit", "Limit", "Available", "Trend"])
+            for resource in metrics.resource_summaries:
+                writer.writerow([
+                    resource.resource_type,
+                    resource.current_usage,
+                    f"{resource.usage_percentage}%",
+                    resource.unit,
+                    resource.limit or "N/A",
+                    resource.available or "N/A",
+                    resource.trend or "N/A"
+                ])
+            writer.writerow([])
+            
+            # Write alert summary
+            writer.writerow(["Alert Summary"])
+            writer.writerow(["Total Alerts", metrics.alert_summary.total_alerts])
+            writer.writerow(["Critical Alerts", metrics.alert_summary.critical_alerts])
+            writer.writerow(["Error Alerts", metrics.alert_summary.error_alerts])
+            writer.writerow(["Warning Alerts", metrics.alert_summary.warning_alerts])
+            writer.writerow(["Active Alerts", metrics.alert_summary.active_alerts])
+            writer.writerow([])
+            
+            # Write recent interventions
+            writer.writerow(["Recent Interventions"])
+            writer.writerow(["ID", "Type", "Title", "Status", "Requested By", "Requested At", "Completed At"])
+            for intervention in metrics.recent_interventions:
+                writer.writerow([
+                    intervention.id,
+                    intervention.type,
+                    intervention.title,
+                    intervention.status,
+                    intervention.requested_by,
+                    intervention.requested_at.isoformat(),
+                    intervention.completed_at.isoformat() if intervention.completed_at else "Pending"
+                ])
+            
+            return output.getvalue()
+            
+        except Exception as e:
+            logger.error(f"Failed to export metrics as CSV: {e}")
+            raise 

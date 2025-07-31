@@ -527,4 +527,50 @@ class ProgressTracker:
                 self.metrics_history = self.metrics_history[-100:]
         
         self.last_progress_update = datetime.now()
-        self.last_metrics_update = datetime.now() 
+        self.last_metrics_update = datetime.now()
+
+    async def update_task_priority(self, task_id: str, new_priority: str) -> bool:
+        """Update the priority of a task."""
+        try:
+            if task_id not in self.task_metrics:
+                logger.warning(f"Task {task_id} not found in metrics")
+                return False
+            
+            # Update task priority in project state if available
+            if self.project_state:
+                for task in self.project_state.tasks:
+                    if task.task_id == task_id:
+                        task.priority = new_priority
+                        logger.info(f"Updated priority of task {task_id} to {new_priority}")
+                        return True
+            
+            # If project state not available, just log the change
+            logger.info(f"Updated priority of task {task_id} to {new_priority} (project state not available)")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to update task priority: {e}")
+            return False
+
+    async def reassign_task(self, task_id: str, new_agent_id: str) -> bool:
+        """Reassign a task to a different agent."""
+        try:
+            if task_id not in self.task_metrics:
+                logger.warning(f"Task {task_id} not found in metrics")
+                return False
+            
+            # Update task assignment in project state if available
+            if self.project_state:
+                for task in self.project_state.tasks:
+                    if task.task_id == task_id:
+                        task.assigned_agent = new_agent_id
+                        logger.info(f"Reassigned task {task_id} to agent {new_agent_id}")
+                        return True
+            
+            # If project state not available, just log the change
+            logger.info(f"Reassigned task {task_id} to agent {new_agent_id} (project state not available)")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to reassign task: {e}")
+            return False 

@@ -187,6 +187,14 @@ class DashboardServer:
                         content=metrics.model_dump(),
                         media_type="application/json"
                     )
+                elif format.lower() == "csv":
+                    csv_content = await self.dashboard_workflow.export_metrics_csv()
+                    from fastapi.responses import Response
+                    return Response(
+                        content=csv_content,
+                        media_type="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename=dashboard_metrics_{self.project_id}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.csv"}
+                    )
                 else:
                     raise HTTPException(status_code=400, detail=f"Unsupported format: {format}")
             except HTTPException:

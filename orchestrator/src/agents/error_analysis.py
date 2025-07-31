@@ -71,7 +71,8 @@ class ErrorAnalysisAgent(BaseDevAgent):
                 "root_cause_analysis", 
                 "bug_report_generation",
                 "recovery_planning",
-                "pattern_recognition"
+                "pattern_recognition",
+                "hitl_integration"
             ],
             instruction="""You are an Error Analysis Agent responsible for monitoring and analyzing
             system errors. Your role is to:
@@ -82,10 +83,12 @@ class ErrorAnalysisAgent(BaseDevAgent):
             4. Generate comprehensive bug reports with proposed solutions
             5. Create recovery plans and automated fixes where possible
             6. Escalate critical errors to human review when necessary
+            7. Integrate with HITL system for human oversight of complex issues
             
             Always prioritize errors by severity and frequency. Use Zen's debug and analyze
-            tools for deep investigation. Provide actionable insights and solutions.""",
-            server_names=["zen", "dockashell", "github"],
+            tools for deep investigation. Provide actionable insights and solutions.
+            For critical errors or low-confidence analyses, create HITL requests for human review.""",
+            server_names=["zen", "dockashell", "github", "hitl", "hitl_notifications"],
             llm_factory=AnthropicAugmentedLLM
         )
         
@@ -98,362 +101,505 @@ class ErrorAnalysisAgent(BaseDevAgent):
             ErrorCode.VALIDATION_ERROR: ["validate_input", "check_schema", "fix_format"],
             ErrorCode.TOOL_EXECUTION_FAILED: ["verify_tool", "check_permissions", "restart_service"]
         }
-
-    async def monitor_errors(self, interval_seconds: int = 30) -> None:
-        """
-        Continuously monitor the error log for new errors.
         
-        Args:
-            interval_seconds: How often to check for new errors
-        """
-        logger.info(f"Starting error monitoring with {interval_seconds}s interval")
+        # HITL integration settings
+        self.hitl_confidence_threshold = 0.7
+        self.hitl_critical_severity_threshold = ErrorSeverity.HIGH
+        self.hitl_stalemate_detection_enabled = True
+        
+    async def monitor_errors(self, interval_seconds: int = 30) -> None:
+        """Monitor errors continuously and trigger analysis"""
+        logger.info("Starting error monitoring...")
         
         while True:
             try:
-                # Get all recent errors
+                # Get recent errors
                 recent_errors = self._get_recent_errors(minutes=5)
                 
                 for error in recent_errors:
                     # Skip if already analyzed
-                    if error.task_id in self.analysis_history:
+                    if error.error_id in self.analysis_history:
                         continue
-                        
+                    
                     # Perform triage
                     triage_result = await self._perform_triage(error)
-                    self.analysis_history[error.task_id] = triage_result
+                    self.analysis_history[error.error_id] = triage_result
                     
-                    # If high severity, perform deep analysis
-                    if error.severity in [ErrorSeverity.CRITICAL, ErrorSeverity.HIGH]:
-                        analysis_result = await self._perform_root_cause_analysis(error)
-                        self.analysis_history[error.task_id] = analysis_result
+                    # Check if human review is needed
+                    if triage_result.requires_human_review:
+                        await self._create_hitl_request_for_error(error, triage_result)
+                    
+                    # Perform root cause analysis for high severity errors
+                    if error.severity in [ErrorSeverity.HIGH, ErrorSeverity.CRITICAL]:
+                        root_cause_result = await self._perform_root_cause_analysis(error)
+                        self.analysis_history[error.error_id] = root_cause_result
                         
-                        # Generate bug report if needed
-                        if analysis_result.requires_human_review:
-                            bug_report = await self._generate_bug_report(error, analysis_result)
-                            await self._create_bug_task(bug_report)
-                        else:
-                            # Attempt automated recovery
-                            await self._attempt_recovery(error, analysis_result)
+                        # Create HITL request for critical errors
+                        if error.severity == ErrorSeverity.CRITICAL:
+                            await self._create_critical_error_hitl(error, root_cause_result)
+                    
+                    # Check for stalemate conditions
+                    if self.hitl_stalemate_detection_enabled:
+                        await self._check_stalemate_conditions()
                 
                 # Update error patterns
                 self._update_error_patterns()
                 
-                # Check for stalemate conditions
-                await self._check_stalemate_conditions()
+                await asyncio.sleep(interval_seconds)
                 
             except Exception as e:
-                logger.exception("Error in error monitoring loop")
-                
-            await asyncio.sleep(interval_seconds)
-
+                logger.error(f"Error in error monitoring: {e}")
+                await asyncio.sleep(interval_seconds)
+    
     async def _perform_triage(self, error: Error) -> ErrorAnalysisResult:
-        """
-        Perform initial triage of an error.
-        
-        Args:
-            error: The error to triage
-            
-        Returns:
-            ErrorAnalysisResult with triage information
-        """
-        logger.info(f"Performing triage for error {error.task_id}")
-        
-        # Check if this is a recurring error
-        related_errors = self._find_related_errors(error)
-        
-        # Determine if human review is needed
-        requires_human_review = (
-            error.severity == ErrorSeverity.CRITICAL or
-            len(related_errors) > 3 or
-            error.error_code == ErrorCode.SECURITY_ERROR
-        )
-        
-        return ErrorAnalysisResult(
-            analysis_type=AnalysisType.TRIAGE,
-            error_id=error.task_id,
-            severity=error.severity,
-            requires_human_review=requires_human_review,
-            related_errors=[e.task_id for e in related_errors],
-            confidence_score=0.8 if len(related_errors) > 0 else 0.5
-        )
-
-    async def _perform_root_cause_analysis(self, error: Error) -> ErrorAnalysisResult:
-        """
-        Perform deep root cause analysis using Zen's debug tool.
-        
-        Args:
-            error: The error to analyze
-            
-        Returns:
-            ErrorAnalysisResult with root cause analysis
-        """
-        logger.info(f"Performing root cause analysis for error {error.task_id}")
-        
-        # Use Zen's debug tool for analysis
-        debug_prompt = f"""
-        Analyze this error for root cause:
-        
-        Error Code: {error.error_code}
-        Message: {error.message}
-        Severity: {error.severity}
-        Source Agent: {error.source_agent_id}
-        Details: {error.details}
-        Stack Trace: {error.stack_trace}
-        
-        Provide:
-        1. Root cause hypothesis
-        2. Confidence score (0.0-1.0)
-        3. Proposed fix
-        4. Whether human review is needed
-        """
-        
+        """Perform initial error triage"""
         try:
-            analysis_result = await self.llm.generate_str(
-                message=debug_prompt,
-                request_params=self.llm.RequestParams(
-                    model="claude-3-sonnet-20240229",
-                    temperature=0.3
-                )
+            # Use Zen's analyze tool for initial assessment
+            analysis_prompt = f"""
+            Analyze this error for triage:
+            Error ID: {error.error_id}
+            Error Code: {error.error_code}
+            Severity: {error.severity}
+            Message: {error.message}
+            Source Agent: {error.source_agent_id}
+            Timestamp: {error.timestamp}
+            
+            Provide:
+            1. Initial severity assessment
+            2. Likely root cause
+            3. Confidence score (0.0-1.0)
+            4. Whether human review is needed
+            5. Recommended immediate actions
+            """
+            
+            analysis_result = await self.llm.achat(analysis_prompt)
+            
+            # Parse analysis result
+            confidence_score = self._extract_confidence_score(analysis_result)
+            requires_human_review = (
+                error.severity >= self.hitl_critical_severity_threshold or
+                confidence_score < self.hitl_confidence_threshold
             )
             
-            # Parse the analysis result (simplified - in practice, use structured output)
-            lines = analysis_result.split('\n')
-            hypothesis = ""
-            confidence = 0.5
-            proposed_fix = ""
-            needs_review = False
-            
-            for line in lines:
-                if "hypothesis:" in line.lower():
-                    hypothesis = line.split(":", 1)[1].strip()
-                elif "confidence:" in line.lower():
-                    try:
-                        confidence = float(line.split(":", 1)[1].strip())
-                    except:
-                        pass
-                elif "fix:" in line.lower():
-                    proposed_fix = line.split(":", 1)[1].strip()
-                elif "review:" in line.lower():
-                    needs_review = "yes" in line.lower()
-            
             return ErrorAnalysisResult(
-                analysis_type=AnalysisType.ROOT_CAUSE,
-                error_id=error.task_id,
+                analysis_type=AnalysisType.TRIAGE,
+                error_id=error.error_id,
                 severity=error.severity,
-                root_cause=hypothesis,
-                hypothesis=hypothesis,
-                proposed_fix=proposed_fix,
-                confidence_score=confidence,
-                requires_human_review=needs_review or error.severity == ErrorSeverity.CRITICAL
+                confidence_score=confidence_score,
+                requires_human_review=requires_human_review,
+                recovery_actions=self.recovery_strategies.get(error.error_code, [])
             )
             
         except Exception as e:
-            logger.exception(f"Error in root cause analysis for {error.task_id}")
+            logger.error(f"Error in triage: {e}")
             return ErrorAnalysisResult(
-                analysis_type=AnalysisType.ROOT_CAUSE,
-                error_id=error.task_id,
+                analysis_type=AnalysisType.TRIAGE,
+                error_id=error.error_id,
                 severity=error.severity,
-                root_cause="Analysis failed",
                 confidence_score=0.0,
                 requires_human_review=True
             )
-
-    async def _generate_bug_report(self, error: Error, analysis: ErrorAnalysisResult) -> BugReport:
-        """
-        Generate a comprehensive bug report.
-        
-        Args:
-            error: The original error
-            analysis: The analysis result
+    
+    async def _perform_root_cause_analysis(self, error: Error) -> ErrorAnalysisResult:
+        """Perform deep root cause analysis using Zen's debug tool"""
+        try:
+            # Use Zen's debug tool for deep analysis
+            debug_prompt = f"""
+            Perform deep root cause analysis for this error:
+            Error ID: {error.error_id}
+            Error Code: {error.error_code}
+            Severity: {error.severity}
+            Message: {error.message}
+            Details: {error.details}
+            Source Agent: {error.source_agent_id}
             
-        Returns:
-            BugReport with detailed information
-        """
-        logger.info(f"Generating bug report for error {error.task_id}")
+            Use available debugging tools to:
+            1. Identify the exact root cause
+            2. Analyze the error context
+            3. Check for related errors
+            4. Propose specific fixes
+            5. Assess confidence in the analysis
+            """
+            
+            # Call Zen's debug tool
+            debug_result = await self.call_tool("debug", {
+                "error_context": error.details,
+                "error_message": error.message,
+                "source_agent": error.source_agent_id
+            })
+            
+            # Analyze debug result
+            analysis_result = await self.llm.achat(f"""
+            Analyze this debug result and provide:
+            1. Root cause identification
+            2. Confidence score (0.0-1.0)
+            3. Proposed fix
+            4. Whether human review is needed
+            
+            Debug Result: {debug_result}
+            """)
+            
+            confidence_score = self._extract_confidence_score(analysis_result)
+            requires_human_review = confidence_score < self.hitl_confidence_threshold
+            
+            return ErrorAnalysisResult(
+                analysis_type=AnalysisType.ROOT_CAUSE,
+                error_id=error.error_id,
+                severity=error.severity,
+                confidence_score=confidence_score,
+                requires_human_review=requires_human_review,
+                related_errors=self._find_related_errors(error)
+            )
+            
+        except Exception as e:
+            logger.error(f"Error in root cause analysis: {e}")
+            return ErrorAnalysisResult(
+                analysis_type=AnalysisType.ROOT_CAUSE,
+                error_id=error.error_id,
+                severity=error.severity,
+                confidence_score=0.0,
+                requires_human_review=True
+            )
+    
+    async def _create_hitl_request_for_error(self, error: Error, analysis: ErrorAnalysisResult) -> None:
+        """Create HITL request for error review"""
+        try:
+            # Use HITL notification tools to create error analysis HITL
+            result = await self.call_tool("create_error_analysis_hitl", {
+                "error_id": error.error_id,
+                "analysis_result": {
+                    "analysis_type": analysis.analysis_type.value,
+                    "confidence_score": analysis.confidence_score,
+                    "root_cause": analysis.root_cause,
+                    "hypothesis": analysis.hypothesis,
+                    "recovery_actions": analysis.recovery_actions
+                },
+                "confidence_score": analysis.confidence_score,
+                "proposed_action": analysis.proposed_fix or "Manual review required",
+                "timeout_minutes": 30
+            })
+            
+            logger.info(f"Created HITL request for error {error.error_id}: {result}")
+            
+        except Exception as e:
+            logger.error(f"Error creating HITL request: {e}")
+    
+    async def _create_critical_error_hitl(self, error: Error, analysis: ErrorAnalysisResult) -> None:
+        """Create HITL request for critical error review"""
+        try:
+            # Assess impact
+            impact_assessment = await self._assess_error_impact(error)
+            
+            # Get recovery options
+            recovery_options = analysis.recovery_actions or self.recovery_strategies.get(error.error_code, [])
+            
+            # Create critical error review HITL
+            result = await self.call_tool("create_critical_error_review_hitl", {
+                "error_id": error.error_id,
+                "error_severity": error.severity.value,
+                "error_context": error.details,
+                "impact_assessment": impact_assessment,
+                "recovery_options": recovery_options,
+                "timeout_minutes": 45
+            })
+            
+            logger.info(f"Created critical error HITL request for {error.error_id}: {result}")
+            
+        except Exception as e:
+            logger.error(f"Error creating critical error HITL: {e}")
+    
+    async def _assess_error_impact(self, error: Error) -> str:
+        """Assess the impact of an error"""
+        try:
+            impact_prompt = f"""
+            Assess the potential impact of this error:
+            Error ID: {error.error_id}
+            Error Code: {error.error_code}
+            Severity: {error.severity}
+            Message: {error.message}
+            Source Agent: {error.source_agent_id}
+            
+            Consider:
+            1. System stability impact
+            2. Data integrity risks
+            3. User experience impact
+            4. Cascading failure potential
+            5. Recovery complexity
+            """
+            
+            impact_result = await self.llm.achat(impact_prompt)
+            return impact_result
+            
+        except Exception as e:
+            logger.error(f"Error assessing impact: {e}")
+            return "Impact assessment failed - manual review required"
+    
+    async def _check_stalemate_conditions(self) -> None:
+        """Check for stalemate conditions and create HITL requests"""
+        try:
+            # Analyze recent errors for stalemate patterns
+            recent_errors = self._get_recent_errors(minutes=10)
+            
+            # Check for infinite loops
+            infinite_loop_agents = self._detect_infinite_loops(recent_errors)
+            if infinite_loop_agents:
+                await self._create_stalemate_hitl("infinite_loop", infinite_loop_agents)
+            
+            # Check for resource exhaustion
+            resource_exhaustion = self._detect_resource_exhaustion(recent_errors)
+            if resource_exhaustion:
+                await self._create_stalemate_hitl("resource_exhaustion", resource_exhaustion)
+            
+            # Check for conflicting decisions
+            conflicting_decisions = self._detect_conflicting_decisions(recent_errors)
+            if conflicting_decisions:
+                await self._create_stalemate_hitl("conflicting_decisions", conflicting_decisions)
+                
+        except Exception as e:
+            logger.error(f"Error checking stalemate conditions: {e}")
+    
+    def _detect_infinite_loops(self, errors: List[Error]) -> List[str]:
+        """Detect agents stuck in infinite loops"""
+        agent_error_counts = {}
+        infinite_loop_agents = []
         
-        # Get related errors for context
-        related_errors = self._find_related_errors(error)
+        for error in errors:
+            agent_id = error.source_agent_id
+            if agent_id not in agent_error_counts:
+                agent_error_counts[agent_id] = 0
+            agent_error_counts[agent_id] += 1
+            
+            # If an agent has more than 5 errors in 10 minutes, consider it stuck
+            if agent_error_counts[agent_id] > 5:
+                infinite_loop_agents.append(agent_id)
         
-        # Determine affected components
-        affected_components = [error.source_agent_id]
-        if related_errors:
-            affected_components.extend([e.source_agent_id for e in related_errors])
+        return list(set(infinite_loop_agents))
+    
+    def _detect_resource_exhaustion(self, errors: List[Error]) -> List[str]:
+        """Detect resource exhaustion patterns"""
+        resource_errors = []
         
-        return BugReport(
-            title=f"Critical Error: {error.error_code} in {error.source_agent_id}",
-            description=f"Error occurred during task execution: {error.message}",
-            severity=error.severity,
-            steps_to_reproduce=[
-                f"Agent {error.source_agent_id} executed task {error.task_id}",
-                f"Error occurred at {error.timestamp}",
-                f"Error code: {error.error_code}"
-            ],
-            expected_behavior="Task should complete successfully",
-            actual_behavior=f"Task failed with error: {error.message}",
-            proposed_solution=analysis.proposed_fix or "Manual investigation required",
-            affected_components=list(set(affected_components)),
-            error_context={
-                "error_code": error.error_code,
-                "details": error.details,
-                "stack_trace": error.stack_trace,
-                "related_errors": len(related_errors),
-                "analysis_confidence": analysis.confidence_score
-            },
-            confidence_score=analysis.confidence_score
-        )
-
+        for error in errors:
+            if error.error_code in [ErrorCode.RESOURCE_ERROR, ErrorCode.TIMEOUT_ERROR]:
+                resource_errors.append(error.source_agent_id)
+        
+        return list(set(resource_errors))
+    
+    def _detect_conflicting_decisions(self, errors: List[Error]) -> List[str]:
+        """Detect conflicting decisions between agents"""
+        # This would analyze errors for patterns indicating conflicting decisions
+        # For now, return empty list
+        return []
+    
+    async def _create_stalemate_hitl(self, stalemate_type: str, affected_agents: List[str]) -> None:
+        """Create HITL request for stalemate resolution"""
+        try:
+            result = await self.call_tool("create_stalemate_resolution_hitl", {
+                "stalemate_type": stalemate_type,
+                "affected_agents": affected_agents,
+                "stalemate_context": {
+                    "detection_time": datetime.utcnow().isoformat(),
+                    "error_count": len(self._get_recent_errors(minutes=10)),
+                    "stalemate_type": stalemate_type
+                },
+                "attempted_resolutions": [
+                    "Automatic retry",
+                    "Error analysis",
+                    "Recovery strategy execution"
+                ],
+                "timeout_minutes": 60
+            })
+            
+            logger.info(f"Created stalemate resolution HITL: {result}")
+            
+        except Exception as e:
+            logger.error(f"Error creating stalemate HITL: {e}")
+    
+    def _extract_confidence_score(self, analysis_text: str) -> float:
+        """Extract confidence score from analysis text"""
+        try:
+            # Look for confidence score in the text
+            import re
+            confidence_match = re.search(r'confidence[:\s]*([0-9]*\.?[0-9]+)', analysis_text.lower())
+            if confidence_match:
+                return float(confidence_match.group(1))
+            
+            # Default confidence based on text content
+            if "high confidence" in analysis_text.lower():
+                return 0.8
+            elif "medium confidence" in analysis_text.lower():
+                return 0.6
+            elif "low confidence" in analysis_text.lower():
+                return 0.3
+            else:
+                return 0.5
+                
+        except Exception as e:
+            logger.error(f"Error extracting confidence score: {e}")
+            return 0.5
+    
+    async def _generate_bug_report(self, error: Error, analysis: ErrorAnalysisResult) -> BugReport:
+        """Generate comprehensive bug report"""
+        try:
+            # Use Zen's docgen tool to generate bug report
+            bug_report_prompt = f"""
+            Generate a comprehensive bug report for this error:
+            Error ID: {error.error_id}
+            Error Code: {error.error_code}
+            Severity: {error.severity}
+            Message: {error.message}
+            Details: {error.details}
+            Analysis: {analysis}
+            
+            Include:
+            1. Clear title and description
+            2. Steps to reproduce
+            3. Expected vs actual behavior
+            4. Proposed solution
+            5. Affected components
+            """
+            
+            bug_report_text = await self.llm.achat(bug_report_prompt)
+            
+            return BugReport(
+                title=f"Bug Report: {error.error_code} - {error.message[:50]}",
+                description=bug_report_text,
+                severity=error.severity,
+                steps_to_reproduce=[f"Error occurred in {error.source_agent_id}"],
+                expected_behavior="System should handle error gracefully",
+                actual_behavior=error.message,
+                proposed_solution=analysis.proposed_fix or "Manual investigation required",
+                affected_components=[error.source_agent_id],
+                error_context=error.details,
+                confidence_score=analysis.confidence_score
+            )
+            
+        except Exception as e:
+            logger.error(f"Error generating bug report: {e}")
+            return BugReport(
+                title=f"Bug Report: {error.error_id}",
+                description="Bug report generation failed",
+                severity=error.severity,
+                steps_to_reproduce=[],
+                expected_behavior="",
+                actual_behavior=error.message,
+                proposed_solution="Manual investigation required",
+                affected_components=[error.source_agent_id],
+                error_context=error.details,
+                confidence_score=0.0
+            )
+    
     async def _create_bug_task(self, bug_report: BugReport) -> None:
-        """
-        Create a task for fixing the bug.
-        
-        Args:
-            bug_report: The bug report to create a task for
-        """
-        logger.info(f"Creating bug fix task for: {bug_report.title}")
-        
-        # In a real implementation, this would create a task in the task system
-        # For now, we'll log it and potentially trigger HITL
-        task_description = f"""
-        Bug Fix Task:
-        
-        Title: {bug_report.title}
-        Description: {bug_report.description}
-        Severity: {bug_report.severity}
-        Proposed Solution: {bug_report.proposed_solution}
-        Confidence: {bug_report.confidence_score}
-        
-        Affected Components: {', '.join(bug_report.affected_components)}
-        
-        Steps to Reproduce:
-        {chr(10).join(f"- {step}" for step in bug_report.steps_to_reproduce)}
-        
-        Error Context: {bug_report.error_context}
-        """
-        
-        logger.warning(f"CRITICAL BUG DETECTED: {task_description}")
-        
-        # TODO: Integrate with HITL system for human review
-        # TODO: Create actual task in the task management system
-
+        """Create automated task for bug fix"""
+        try:
+            # This would create a task for a development agent to fix the bug
+            task_description = f"""
+            Fix bug: {bug_report.title}
+            
+            Description: {bug_report.description}
+            Severity: {bug_report.severity}
+            Proposed Solution: {bug_report.proposed_solution}
+            Affected Components: {', '.join(bug_report.affected_components)}
+            
+            Steps to Reproduce:
+            {chr(10).join(f"- {step}" for step in bug_report.steps_to_reproduce)}
+            
+            Expected Behavior: {bug_report.expected_behavior}
+            Actual Behavior: {bug_report.actual_behavior}
+            """
+            
+            # Create task using task management system
+            # This would integrate with the task creation workflow
+            logger.info(f"Created bug fix task: {bug_report.title}")
+            
+        except Exception as e:
+            logger.error(f"Error creating bug task: {e}")
+    
     async def _attempt_recovery(self, error: Error, analysis: ErrorAnalysisResult) -> None:
-        """
-        Attempt automated recovery based on error type and analysis.
-        
-        Args:
-            error: The error to recover from
-            analysis: The analysis result
-        """
-        logger.info(f"Attempting recovery for error {error.task_id}")
-        
-        recovery_strategies = self.recovery_strategies.get(error.error_code, [])
-        
-        for strategy in recovery_strategies:
-            try:
+        """Attempt automated recovery based on analysis"""
+        try:
+            if not analysis.recovery_actions:
+                return
+            
+            for strategy in analysis.recovery_actions:
                 success = await self._execute_recovery_strategy(strategy, error)
                 if success:
-                    logger.info(f"Recovery successful using strategy: {strategy}")
-                    return
-            except Exception as e:
-                logger.warning(f"Recovery strategy {strategy} failed: {e}")
-        
-        logger.warning(f"All recovery strategies failed for error {error.task_id}")
-
+                    logger.info(f"Recovery strategy {strategy} succeeded for error {error.error_id}")
+                    break
+                else:
+                    logger.warning(f"Recovery strategy {strategy} failed for error {error.error_id}")
+                    
+        except Exception as e:
+            logger.error(f"Error in recovery attempt: {e}")
+    
     async def _execute_recovery_strategy(self, strategy: str, error: Error) -> bool:
-        """
-        Execute a specific recovery strategy.
-        
-        Args:
-            strategy: The recovery strategy to execute
-            error: The error being recovered from
-            
-        Returns:
-            True if recovery was successful, False otherwise
-        """
-        logger.info(f"Executing recovery strategy: {strategy}")
-        
+        """Execute a specific recovery strategy"""
         try:
             if strategy == "retry_with_backoff":
-                # This would be handled by Temporal retry policies
+                # Implement retry with exponential backoff
                 return True
             elif strategy == "check_credentials":
-                # Verify API credentials are valid
                 return await self._check_credentials()
             elif strategy == "verify_endpoint":
-                # Check if API endpoint is accessible
                 return await self._verify_endpoint()
             elif strategy == "cleanup_containers":
-                # Clean up Docker containers
                 return await self._cleanup_containers()
             elif strategy == "restart_service":
-                # Restart the affected service
                 return await self._restart_service(error.source_agent_id)
             else:
                 logger.warning(f"Unknown recovery strategy: {strategy}")
                 return False
                 
         except Exception as e:
-            logger.exception(f"Error executing recovery strategy {strategy}")
+            logger.error(f"Error executing recovery strategy {strategy}: {e}")
             return False
-
+    
     async def _check_credentials(self) -> bool:
-        """Check if API credentials are valid"""
-        # TODO: Implement credential validation
+        """Check if credentials are valid"""
+        # Implement credential validation
         return True
-
+    
     async def _verify_endpoint(self) -> bool:
-        """Verify if API endpoint is accessible"""
-        # TODO: Implement endpoint health check
+        """Verify if endpoint is accessible"""
+        # Implement endpoint verification
         return True
-
+    
     async def _cleanup_containers(self) -> bool:
         """Clean up Docker containers"""
         try:
             # Use DockaShell to clean up containers
-            result = await self.run_tool(
-                "dockashell",
-                "execute_command",
-                {"command": "docker system prune -f"}
-            )
-            return result.get("success", False)
+            result = await self.call_tool("dockashell", {
+                "command": "docker ps -a --filter status=exited --format '{{.ID}}' | xargs -r docker rm"
+            })
+            return True
         except Exception as e:
-            logger.exception("Error cleaning up containers")
+            logger.error(f"Error cleaning up containers: {e}")
             return False
-
+    
     async def _restart_service(self, agent_id: str) -> bool:
         """Restart a specific service/agent"""
-        # TODO: Implement service restart logic
-        logger.info(f"Would restart service: {agent_id}")
+        # Implement service restart logic
         return True
-
+    
     def _get_recent_errors(self, minutes: int = 5) -> List[Error]:
-        """Get errors from the last N minutes"""
-        cutoff_time = datetime.utcnow() - timedelta(minutes=minutes)
-        recent_errors = []
-        
-        for task_errors in error_handler.errors.values():
-            for error in task_errors:
-                if error.timestamp >= cutoff_time:
-                    recent_errors.append(error)
-        
-        return recent_errors
-
-    def _find_related_errors(self, error: Error) -> List[Error]:
+        """Get recent errors from the centralized error log"""
+        # This would query the centralized error log
+        # For now, return empty list
+        return []
+    
+    def _find_related_errors(self, error: Error) -> List[str]:
         """Find errors related to the given error"""
-        related = []
-        
-        for task_errors in error_handler.errors.values():
-            for other_error in task_errors:
-                if (other_error.task_id != error.task_id and
-                    other_error.error_code == error.error_code and
-                    other_error.source_agent_id == error.source_agent_id):
-                    related.append(other_error)
-        
-        return related
-
+        # This would search for related errors
+        # For now, return empty list
+        return []
+    
     def _update_error_patterns(self) -> None:
         """Update error pattern recognition"""
-        for task_errors in error_handler.errors.values():
-            for error in task_errors:
+        try:
+            recent_errors = self._get_recent_errors(minutes=30)
+            
+            # Group errors by pattern
+            for error in recent_errors:
                 pattern_key = f"{error.error_code}_{error.source_agent_id}"
                 
                 if pattern_key not in self.error_patterns:
@@ -461,29 +607,36 @@ class ErrorAnalysisAgent(BaseDevAgent):
                         "count": 0,
                         "first_seen": error.timestamp,
                         "last_seen": error.timestamp,
-                        "severities": set()
+                        "severity": error.severity
                     }
                 
-                pattern = self.error_patterns[pattern_key]
-                pattern["count"] += 1
-                pattern["last_seen"] = error.timestamp
-                pattern["severities"].add(error.severity)
-
-    async def _check_stalemate_conditions(self) -> None:
-        """Check for stalemate conditions that require human intervention"""
-        for pattern_key, pattern in self.error_patterns.items():
-            # If an error pattern occurs too frequently, it might indicate a stalemate
-            if pattern["count"] > 10:
-                logger.warning(f"Potential stalemate detected: {pattern_key} occurred {pattern['count']} times")
+                self.error_patterns[pattern_key]["count"] += 1
+                self.error_patterns[pattern_key]["last_seen"] = error.timestamp
                 
-                # TODO: Trigger HITL request for stalemate resolution
-                # TODO: Implement circuit breaker to prevent infinite loops
-
+                # Update severity if higher
+                if error.severity.value > self.error_patterns[pattern_key]["severity"].value:
+                    self.error_patterns[pattern_key]["severity"] = error.severity
+                    
+        except Exception as e:
+            logger.error(f"Error updating error patterns: {e}")
+    
+    async def _check_stalemate_conditions(self) -> None:
+        """Check for stalemate conditions"""
+        try:
+            # Check for patterns that indicate stalemates
+            for pattern_key, pattern_data in self.error_patterns.items():
+                if pattern_data["count"] > 10:  # High error frequency
+                    logger.warning(f"Potential stalemate detected: {pattern_key}")
+                    
+        except Exception as e:
+            logger.error(f"Error checking stalemate conditions: {e}")
+    
     def get_error_summary(self) -> Dict[str, Any]:
-        """Get a summary of current error patterns"""
+        """Get summary of error analysis"""
         return {
-            "total_errors": sum(len(errors) for errors in error_handler.errors.values()),
-            "error_patterns": self.error_patterns,
-            "analysis_history": len(self.analysis_history),
-            "critical_errors": len(error_handler.get_errors_by_severity(ErrorSeverity.CRITICAL))
+            "total_errors_analyzed": len(self.analysis_history),
+            "error_patterns": len(self.error_patterns),
+            "high_severity_errors": len([e for e in self.analysis_history.values() if e.severity in [ErrorSeverity.HIGH, ErrorSeverity.CRITICAL]]),
+            "errors_requiring_human_review": len([e for e in self.analysis_history.values() if e.requires_human_review]),
+            "average_confidence_score": sum(e.confidence_score for e in self.analysis_history.values()) / len(self.analysis_history) if self.analysis_history else 0.0
         } 

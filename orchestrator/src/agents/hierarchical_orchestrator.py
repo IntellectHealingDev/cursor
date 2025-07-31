@@ -542,4 +542,123 @@ class HierarchicalOrchestrator(Orchestrator):
         elif complexity >= 2:
             return TaskPriority.MEDIUM
         else:
-            return TaskPriority.LOW 
+            return TaskPriority.LOW
+
+    async def update_project_requirements(self, scope_changes: Dict[str, Any]) -> bool:
+        """Update project requirements based on scope changes."""
+        try:
+            if not self.project_state:
+                logger.error("Project state not available")
+                return False
+            
+            # Update requirements based on scope changes
+            for key, value in scope_changes.items():
+                if hasattr(self.project_state.requirements, key):
+                    setattr(self.project_state.requirements, key, value)
+                else:
+                    logger.warning(f"Unknown requirement field: {key}")
+            
+            logger.info(f"Updated project requirements: {scope_changes}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to update project requirements: {e}")
+            return False
+
+    async def update_project_tasks(self, scope_changes: Dict[str, Any]) -> bool:
+        """Update project tasks based on scope changes."""
+        try:
+            if not self.project_state:
+                logger.error("Project state not available")
+                return False
+            
+            # Update tasks based on scope changes
+            for task_id, changes in scope_changes.items():
+                if task_id in self.project_state.tasks:
+                    task = self.project_state.tasks[task_id]
+                    for key, value in changes.items():
+                        if hasattr(task, key):
+                            setattr(task, key, value)
+                        else:
+                            logger.warning(f"Unknown task field: {key}")
+                else:
+                    logger.warning(f"Task {task_id} not found")
+            
+            logger.info(f"Updated project tasks: {scope_changes}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to update project tasks: {e}")
+            return False
+
+    async def update_project_timeline(self, scope_changes: Dict[str, Any]) -> bool:
+        """Update project timeline based on scope changes."""
+        try:
+            if not self.project_state:
+                logger.error("Project state not available")
+                return False
+            
+            # Update timeline based on scope changes
+            if "estimated_completion" in scope_changes:
+                self.project_state.estimated_completion = scope_changes["estimated_completion"]
+            
+            if "start_time" in scope_changes:
+                self.project_state.start_time = scope_changes["start_time"]
+            
+            logger.info(f"Updated project timeline: {scope_changes}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"Failed to update project timeline: {e}")
+            return False
+
+    async def pause_workflow(self, workflow_id: str) -> bool:
+        """Pause a specific workflow."""
+        try:
+            # Find the workflow in sub-orchestrators
+            for orchestrator in self.sub_orchestrators.values():
+                if orchestrator.id == workflow_id:
+                    orchestrator.status = TaskStatus.BLOCKED
+                    logger.info(f"Paused workflow {workflow_id}")
+                    return True
+            
+            logger.warning(f"Workflow {workflow_id} not found")
+            return False
+            
+        except Exception as e:
+            logger.error(f"Failed to pause workflow {workflow_id}: {e}")
+            return False
+
+    async def resume_workflow(self, workflow_id: str) -> bool:
+        """Resume a specific workflow."""
+        try:
+            # Find the workflow in sub-orchestrators
+            for orchestrator in self.sub_orchestrators.values():
+                if orchestrator.id == workflow_id:
+                    orchestrator.status = TaskStatus.IN_PROGRESS
+                    logger.info(f"Resumed workflow {workflow_id}")
+                    return True
+            
+            logger.warning(f"Workflow {workflow_id} not found")
+            return False
+            
+        except Exception as e:
+            logger.error(f"Failed to resume workflow {workflow_id}: {e}")
+            return False
+
+    async def cancel_workflow(self, workflow_id: str) -> bool:
+        """Cancel a specific workflow."""
+        try:
+            # Find the workflow in sub-orchestrators
+            for orchestrator in self.sub_orchestrators.values():
+                if orchestrator.id == workflow_id:
+                    orchestrator.status = TaskStatus.CANCELLED
+                    logger.info(f"Cancelled workflow {workflow_id}")
+                    return True
+            
+            logger.warning(f"Workflow {workflow_id} not found")
+            return False
+            
+        except Exception as e:
+            logger.error(f"Failed to cancel workflow {workflow_id}: {e}")
+            return False 

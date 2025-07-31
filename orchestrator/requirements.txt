@@ -24,4 +24,8 @@ cryptography>=41.0.0  # Encryption and certificate management
 pycryptodome>=3.19.0  # Additional cryptographic functions
 certifi>=2023.7.22  # Certificate validation
 urllib3>=2.0.0  # HTTP client for security scanning
-requests>=2.31.0  # HTTP requests for security tools 
+requests>=2.31.0  # HTTP requests for security tools
+
+# Phase 7.2 Security Implementation dependencies
+aiohttp>=3.9.0  # Async HTTP client for geolocation and API calls
+ipaddress  # Built-in module for IP address handling 
