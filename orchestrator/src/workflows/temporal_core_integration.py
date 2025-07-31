@@ -45,8 +45,10 @@ from ..workflows.dashboard_workflow import DashboardWorkflow
 from ..workflows.hitl_workflow import HITLWorkflow
 from ..workflows.cookbook_workflow import CookbookWorkflow
 from ..workflows.library_evaluation_workflow import LibraryEvaluationWorkflow
+from ..workflows.library_evaluation_integration import LibraryEvaluationIntegrationWorkflow
 from ..workflows.performance_optimization_workflow import PerformanceOptimizationWorkflow
 from ..workflows.mutation_testing_workflow import MutationTestingWorkflow
+from ..workflows.requirements_integration_workflow import RequirementsIntegrationWorkflow, RequirementsIntegrationManager
 
 
 class WorkflowType(str, Enum):
@@ -63,8 +65,10 @@ class WorkflowType(str, Enum):
     HITL = "hitl"
     COOKBOOK = "cookbook"
     LIBRARY_EVALUATION = "library_evaluation"
+    LIBRARY_EVALUATION_INTEGRATION = "library_evaluation_integration"
     PERFORMANCE_OPTIMIZATION = "performance_optimization"
     MUTATION_TESTING = "mutation_testing"
+    REQUIREMENTS_INTEGRATION = "requirements_integration"
 
 
 @dataclass
@@ -98,6 +102,7 @@ class TemporalCoreIntegration:
     def __init__(self, temporal_client: TemporalClient):
         self.client = temporal_client
         self.workflow_manager = WorkflowManager(temporal_client)
+        self.requirements_integration_manager = RequirementsIntegrationManager(temporal_client)
         self.communication_manager = CommunicationManager()
         self.execution_states: Dict[str, WorkflowExecutionState] = {}
         self.task_queue = "orchestrator-task-queue"
@@ -209,6 +214,15 @@ class TemporalCoreIntegration:
             ),
             WorkflowType.LIBRARY_EVALUATION: WorkflowConfiguration(
                 workflow_type=WorkflowType.LIBRARY_EVALUATION,
+                start_to_close_timeout=timedelta(hours=3),
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(minutes=1),
+                    maximum_interval=timedelta(minutes=10),
+                    maximum_attempts=3
+                )
+            ),
+            WorkflowType.LIBRARY_EVALUATION_INTEGRATION: WorkflowConfiguration(
+                workflow_type=WorkflowType.LIBRARY_EVALUATION_INTEGRATION,
                 start_to_close_timeout=timedelta(hours=3),
                 retry_policy=RetryPolicy(
                     initial_interval=timedelta(minutes=1),
@@ -482,6 +496,43 @@ class TemporalCoreIntegration:
             execution_state.last_error = str(e)
             raise
     
+    async def start_requirements_integration_workflow(
+        self,
+        project_id: str,
+        initial_request: str,
+        stakeholders: List[str] = None,
+        parent_workflow_id: Optional[str] = None
+    ) -> str:
+        """Start a requirements integration workflow"""
+        try:
+            workflow_id = await self.requirements_integration_manager.start_requirements_integration(
+                project_id,
+                initial_request,
+                stakeholders
+            )
+            
+            # Track execution state
+            execution_state = WorkflowExecutionState(
+                workflow_id=workflow_id,
+                workflow_type=WorkflowType.REQUIREMENTS_INTEGRATION,
+                status=TaskStatus.IN_PROGRESS,
+                parent_workflow=parent_workflow_id,
+                metadata={
+                    "project_id": project_id,
+                    "initial_request": initial_request,
+                    "stakeholders": stakeholders or []
+                }
+            )
+            
+            self.execution_states[workflow_id] = execution_state
+            logger.info(f"Started requirements integration workflow {workflow_id} for project {project_id}")
+            
+            return workflow_id
+            
+        except Exception as e:
+            logger.error(f"Failed to start requirements integration workflow: {e}")
+            raise
+
     async def start_hitl_workflow(
         self, 
         request_data: Dict[str, Any],
@@ -517,6 +568,145 @@ class TemporalCoreIntegration:
             
         except Exception as e:
             logger.error(f"Failed to start HITL workflow: {e}")
+            execution_state.status = TaskStatus.FAILED
+            execution_state.last_error = str(e)
+            raise
+    
+    async def start_library_evaluation_workflow(
+        self,
+        task: Task,
+        agent_config: Dict[str, Any],
+        requirements: List[str],
+        tech_stack: Dict[str, str],
+        evaluation_criteria: Optional[Dict[str, Any]] = None,
+        parent_workflow_id: Optional[str] = None
+    ) -> str:
+        """Start a library evaluation workflow"""
+        workflow_id = f"library-evaluation-{task.id}-{datetime.utcnow().timestamp()}"
+        
+        config = self.workflow_configs[WorkflowType.LIBRARY_EVALUATION]
+        
+        # Create execution state
+        execution_state = WorkflowExecutionState(
+            workflow_id=workflow_id,
+            workflow_type=WorkflowType.LIBRARY_EVALUATION,
+            parent_workflow=parent_workflow_id,
+            task_id=task.id
+        )
+        self.execution_states[workflow_id] = execution_state
+        
+        try:
+            await self.client.start_workflow(
+                LibraryEvaluationWorkflow.run,
+                task,
+                agent_config,
+                requirements,
+                tech_stack,
+                evaluation_criteria,
+                id=workflow_id,
+                task_queue=self.task_queue,
+                start_to_close_timeout=config.start_to_close_timeout,
+                retry_policy=config.retry_policy,
+                workflow_id_reuse_policy=config.workflow_id_reuse_policy
+            )
+            
+            logger.info(f"Started library evaluation workflow: {workflow_id}")
+            return workflow_id
+            
+        except Exception as e:
+            logger.error(f"Failed to start library evaluation workflow: {e}")
+            execution_state.status = TaskStatus.FAILED
+            execution_state.last_error = str(e)
+            raise
+
+    async def start_buy_vs_build_workflow(
+        self,
+        task: Task,
+        agent_configs: Dict[str, Any],
+        context: Dict[str, Any],
+        parent_workflow_id: Optional[str] = None
+    ) -> str:
+        """Start a buy vs build decision workflow"""
+        workflow_id = f"buy-vs-build-{task.id}-{datetime.utcnow().timestamp()}"
+        
+        config = self.workflow_configs[WorkflowType.LIBRARY_EVALUATION]  # Use same config
+        
+        # Create execution state
+        execution_state = WorkflowExecutionState(
+            workflow_id=workflow_id,
+            workflow_type=WorkflowType.LIBRARY_EVALUATION,
+            parent_workflow=parent_workflow_id,
+            task_id=task.id
+        )
+        self.execution_states[workflow_id] = execution_state
+        
+        try:
+            from .buy_vs_build_orchestrator import BuyVsBuildOrchestrator
+            
+            await self.client.start_workflow(
+                BuyVsBuildOrchestrator.run,
+                task,
+                agent_configs,
+                context,
+                id=workflow_id,
+                task_queue=self.task_queue,
+                start_to_close_timeout=config.start_to_close_timeout,
+                retry_policy=config.retry_policy,
+                workflow_id_reuse_policy=config.workflow_id_reuse_policy
+            )
+            
+            logger.info(f"Started buy vs build workflow: {workflow_id}")
+            return workflow_id
+            
+        except Exception as e:
+            logger.error(f"Failed to start buy vs build workflow: {e}")
+            execution_state.status = TaskStatus.FAILED
+            execution_state.last_error = str(e)
+            raise
+    
+    async def start_library_evaluation_integration_workflow(
+        self,
+        task: Task,
+        agent_configs: Dict[str, Any],
+        project_description: str,
+        tech_stack: Dict[str, str],
+        evaluation_criteria: Optional[Dict[str, Any]] = None,
+        parent_workflow_id: Optional[str] = None
+    ) -> str:
+        """Start a library evaluation integration workflow"""
+        workflow_id = f"library-evaluation-integration-{task.id}-{datetime.utcnow().timestamp()}"
+        
+        config = self.workflow_configs[WorkflowType.LIBRARY_EVALUATION_INTEGRATION]
+        
+        # Create execution state
+        execution_state = WorkflowExecutionState(
+            workflow_id=workflow_id,
+            workflow_type=WorkflowType.LIBRARY_EVALUATION_INTEGRATION,
+            parent_workflow=parent_workflow_id,
+            task_id=task.id
+        )
+        self.execution_states[workflow_id] = execution_state
+        
+        try:
+            await self.client.start_workflow(
+                LibraryEvaluationIntegrationWorkflow.run,
+                task,
+                agent_configs,
+                project_description,
+                tech_stack,
+                evaluation_criteria,
+                id=workflow_id,
+                task_queue=self.task_queue,
+                start_to_close_timeout=config.start_to_close_timeout,
+                retry_policy=config.retry_policy,
+                workflow_id_reuse_policy=config.workflow_id_reuse_policy
+            )
+            
+            logger.info(f"Started library evaluation integration workflow: {workflow_id}")
+            return workflow_id
+            
+        except Exception as e:
+            logger.error(f"Failed to start library evaluation integration workflow: {e}")
             execution_state.status = TaskStatus.FAILED
             execution_state.last_error = str(e)
             raise
@@ -620,20 +810,36 @@ class HierarchicalOrchestratorWorkflow:
             # Initialize the hierarchical orchestrator
             orchestrator = HierarchicalOrchestrator()
             
-            # Start requirements gathering
-            requirements_task = Task(
-                id=f"requirements-{project_id}",
-                description=f"Gather and formalize requirements for project {project_id}",
-                expected_outputs=["requirements_specification"],
-                success_criteria=["Complete requirements specification approved"],
-                context={"project_id": project_id, "initial_request": initial_request},
+            # Start requirements integration workflow (Phase C1.1.1)
+            requirements_integration_workflow_id = await workflow.start_child_workflow(
+                RequirementsIntegrationWorkflow.run,
+                project_id,
+                initial_request,
+                ["Project Manager", "Technical Lead", "Product Owner"],
+                id=f"requirements-integration-{project_id}",
+                start_to_close_timeout=timedelta(hours=2)
+            )
+            
+            # Wait for requirements integration to complete
+            requirements_result = await workflow.wait_for_child_workflow(requirements_integration_workflow_id)
+            
+            # Start planning workflow with formalized requirements
+            planning_task = Task(
+                id=f"planning-{project_id}",
+                description=f"Create project plan based on formalized requirements for project {project_id}",
+                expected_outputs=["project_plan"],
+                success_criteria=["Complete project plan with tasks and timeline"],
+                context={
+                    "project_id": project_id, 
+                    "requirements_spec": requirements_result.requirements_spec.dict(),
+                    "requirements_document": requirements_result.requirements_document
+                },
                 task_type=TaskType.PLANNING
             )
             
-            # Start planning workflow
             planning_workflow_id = await workflow.start_child_workflow(
                 PlanningWorkflow.run,
-                requirements_task,
+                planning_task,
                 id=f"planning-{project_id}",
                 start_to_close_timeout=timedelta(hours=4)
             )
@@ -673,6 +879,7 @@ class HierarchicalOrchestratorWorkflow:
             return {
                 "status": "completed",
                 "project_id": project_id,
+                "requirements_result": requirements_result.dict() if requirements_result else None,
                 "planning_result": planning_result,
                 "project_result": project_result,
                 "monitoring_workflow_id": monitoring_workflow_id,
@@ -742,6 +949,7 @@ async def create_temporal_worker(
     # Collect all workflow classes
     workflows = [
         HierarchicalOrchestratorWorkflow,
+        RequirementsIntegrationWorkflow,
         PlanningWorkflow,
         ErrorHandlingWorkflow,
         RecoveryWorkflow,
@@ -775,6 +983,15 @@ async def create_temporal_worker(
     # Collect all activities
     activities = [
         execute_hierarchical_orchestration,
+        # Requirements integration activities
+        initialize_requirements_agent,
+        start_requirements_dialogue,
+        process_stakeholder_response,
+        formalize_requirements,
+        request_stakeholder_approval,
+        process_stakeholder_approvals,
+        generate_requirements_documentation,
+        create_traceability_records,
         # Add other activities as needed
     ]
     

@@ -31,6 +31,7 @@ from src.agents.hierarchical_orchestrator import HierarchicalOrchestrator
 from src.agents.requirements import RequirementsAgent
 from src.agents.planner import PlannerAgent
 from src.workflows.planning_workflow import PlanningWorkflow
+from src.workflows.requirements_integration_workflow import RequirementsIntegrationWorkflow
 from src.workflows.monitoring_workflow import MonitoringWorkflow
 from src.workflows.dashboard_workflow import DashboardWorkflow
 from src.workflows.error_handling_workflow import ErrorHandlingWorkflow

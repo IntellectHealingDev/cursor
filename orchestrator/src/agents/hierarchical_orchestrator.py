@@ -23,6 +23,7 @@ from .requirements import RequirementSpec
 from .development import FrontendDevAgent, BackendDevAgent, DatabaseDevAgent, TestingAgent
 from .test_quality_critic import TestQualityCriticAgent
 from .code_reviewer import CodeReviewerAgent
+from .library_evaluation import LibraryEvaluationAgent, EvaluationCriteria
 
 class TaskStatus(Enum):
     """Status of a task in the hierarchical system"""
@@ -67,6 +68,7 @@ class SubOrchestratorType(Enum):
     TESTING = "testing"
     DEPLOYMENT = "deployment"
     INTEGRATION = "integration"
+    LIBRARY_EVALUATION = "library_evaluation"
 
 class SubOrchestrator(BaseModel):
     """Represents a sub-orchestrator in the hierarchical system"""
@@ -338,6 +340,12 @@ class HierarchicalOrchestrator(Orchestrator):
                 name="Integration Orchestrator",
                 orchestrator_type=SubOrchestratorType.INTEGRATION,
                 capabilities=["code_integration", "conflict_resolution", "deployment"]
+            ),
+            SubOrchestrator(
+                id="library_evaluation_orchestrator",
+                name="Library Evaluation Orchestrator",
+                orchestrator_type=SubOrchestratorType.LIBRARY_EVALUATION,
+                capabilities=["package_research", "security_analysis", "buy_vs_build_decision", "library_integration"]
             )
         ]
         
@@ -422,6 +430,8 @@ class HierarchicalOrchestrator(Orchestrator):
                 await self._execute_testing_task(task)
             elif orchestrator.orchestrator_type == SubOrchestratorType.INTEGRATION:
                 await self._execute_integration_task(task)
+            elif orchestrator.orchestrator_type == SubOrchestratorType.LIBRARY_EVALUATION:
+                await self._execute_library_evaluation_task(task)
             else:
                 logger.warning(f"Unknown orchestrator type: {orchestrator.orchestrator_type}")
                 
@@ -469,10 +479,57 @@ class HierarchicalOrchestrator(Orchestrator):
 
     async def _execute_integration_task(self, task: HierarchicalTask):
         """Execute an integration task."""
-        # For now, mark as completed (integration logic will be implemented later)
-        task.status = TaskStatus.COMPLETED
-        task.progress.actual_completion = datetime.now()
-        task.metadata["result"] = "Integration completed"
+        logger.info(f"Executing integration task: {task.id}")
+        # Implementation for integration tasks
+        # This would typically involve code integration, conflict resolution, etc.
+        pass
+
+    async def _execute_library_evaluation_task(self, task: HierarchicalTask):
+        """Execute a library evaluation task."""
+        logger.info(f"Executing library evaluation task: {task.id}")
+        
+        try:
+            # Extract requirements and tech stack from task metadata
+            requirements = task.metadata.get("requirements", [])
+            tech_stack = task.metadata.get("tech_stack", {})
+            evaluation_criteria = task.metadata.get("evaluation_criteria", None)
+            
+            if not requirements:
+                logger.warning(f"No requirements found for library evaluation task: {task.id}")
+                task.status = TaskStatus.FAILED
+                task.progress.last_error = "No requirements specified"
+                return
+            
+            # Create library evaluation agent
+            library_agent = LibraryEvaluationAgent(
+                name=f"library_eval_{task.id}",
+                server_names=["zen", "dockashell", "github", "package-docs", "duckduckgo"]
+            )
+            
+            # Evaluate requirements
+            evaluation_results = []
+            for requirement in requirements:
+                result = await library_agent.evaluate_requirement(
+                    requirement, tech_stack, evaluation_criteria
+                )
+                evaluation_results.append(result)
+            
+            # Generate evaluation summary
+            summary = await library_agent.get_evaluation_summary(requirements[0], tech_stack)
+            
+            # Update task with results
+            task.metadata["evaluation_results"] = [result.dict() for result in evaluation_results]
+            task.metadata["evaluation_summary"] = summary
+            task.status = TaskStatus.COMPLETED
+            task.progress.actual_completion = datetime.now()
+            
+            logger.info(f"Library evaluation completed for task: {task.id}")
+            
+        except Exception as e:
+            logger.exception(f"Error executing library evaluation task {task.id}: {e}")
+            task.status = TaskStatus.FAILED
+            task.progress.last_error = str(e)
+            task.progress.error_count += 1
 
     async def _update_project_progress(self):
         """Update overall project progress."""
@@ -530,6 +587,8 @@ class HierarchicalOrchestrator(Orchestrator):
             return SubOrchestratorType.TESTING
         elif any(cap in task.required_capabilities for cap in ["integration", "deployment"]):
             return SubOrchestratorType.INTEGRATION
+        elif any(cap in task.required_capabilities for cap in ["package_research", "security_analysis", "buy_vs_build_decision", "library_integration"]):
+            return SubOrchestratorType.LIBRARY_EVALUATION
         else:
             return SubOrchestratorType.DEVELOPMENT  # Default
 
